@@ -97,7 +97,20 @@
 
   Live2DApp.prototype.setExpression = function (name) {
     if (name) { this._state.expr = name; this._persist(); }
-    if (this.model && name) { try { this.model.expression(name); } catch (e) {} }
+    else {
+      // 空值 = 恢复模型默认立绘：清空持久化表情，并重置表情管理器
+      this._state.expr = null; this._persist();
+    }
+    if (this.model) {
+      try {
+        if (name) { this.model.expression(name); }
+        else {
+          var im = this.model.internalModel;
+          var em = im && im.motionManager && im.motionManager.expressionManager;
+          if (em && em.resetExpression) { em.resetExpression(); }
+        }
+      } catch (e) {}
+    }
   };
   /* 判断是否为"睡觉动画"：它在 TapBody 组第 3 个（变身1=0 / 变身2=1 / 睡觉=2） */
   Live2DApp.prototype._isSleepMotion = function (group, index) {
@@ -157,7 +170,8 @@
     } else if (idleFallback) {
       try { this.playMotion('Idle', 0); } catch (e) {}
     }
-    if (st.expr) { try { this.setExpression(st.expr); } catch (e) {} }
+    // 历史遗留的 o.o（0.0）不再自动恢复：平时应保持默认立绘，除非用户手动在控制页选择
+    if (st.expr && st.expr !== '0.0') { try { this.setExpression(st.expr); } catch (e) {} }
     this.setScaleMul(st.scaleMul != null ? st.scaleMul : 1);
     this.setOffset(st.offsetX || 0, st.offsetY || 0);
   };

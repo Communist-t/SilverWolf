@@ -6,7 +6,7 @@
 
 import { logger } from "../logger.js";
 import { usAqiText } from "../utils/air-quality.js";
-import { fetchWithTimeout, withRetry } from "./http-utils.js";
+import { fetchWithTimeout } from "./http-utils.js";
 
 // ── 类型 ─────────────────────────────────────────────────────
 
@@ -84,13 +84,54 @@ function weatherCodeText(code?: number): string {
   return `天气代码 ${code}`;
 }
 
-function extractWeatherLocation(queries: string[]): string {
+/**
+ * 从查询词里抽地点，按“可信度从高到低”给出候选。
+ * 用户口语常带前缀（“那武汉”“那么武汉”“然后武汉”），直接拿去地理编码会查不到；
+ * 但“那曲”这类地名本身以“那”开头，所以保留原词优先，清洗后的写法作为候选兜底。
+ */
+export function extractWeatherLocations(queries: string[]): string[] {
   const first = queries[0] ?? "";
-  return first
+  const base = first
     .replace(/\d{4}-\d{2}-\d{2}/g, " ")
     .replace(/今天|今日|明天|明日|后天|后日|现在|实时|天气预报|天气|气温|温度|空气质量/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+
+  // 问句尾缀（“咋样”“怎么样”“冷不冷”）不是地名，先剥掉再判断
+  const stripQualifier = (text: string) =>
+    text
+      .replace(
+        /(?:咋样|怎么样|怎样|如何|好吗|好嘛|冷不冷|热不热|下不下雨|会不会下雨|会下雨吗|带伞吗|多少度|几度)\s*$/,
+        " "
+      )
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const stripParticles = (text: string) =>
+    stripQualifier(text).replace(/[的呀啊呢吧呗嘛啦哦哟哈]+$/g, "").trim();
+
+  // 纯疑问/指示词，不可能是地点
+  const NON_LOCATION_WORDS = new Set([
+    "怎么样", "咋样", "怎样", "如何", "好吗", "好嘛", "冷不冷", "热不热",
+    "下不下雨", "会不会下雨", "多少", "什么", "哪里", "哪儿", "这边", "那边",
+    "这个", "那个", "哪个", "一下",
+  ]);
+
+  const variants = [
+    base,
+    base.replace(/^(?:那么|然后|所以|还有|就是|要不|请问|麻烦你|麻烦|帮我|查一下|查下|看看)/, "").trim(),
+    // 只去掉一个“那/这”前缀，且后面至少还剩两个字
+    base.replace(/^[那这](?=[\u4e00-\u9fa5]{2,})/, "").trim(),
+  ];
+
+  const candidates: string[] = [];
+  for (const variant of variants) {
+    const cleaned = stripParticles(variant);
+    if (cleaned.length >= 2 && !NON_LOCATION_WORDS.has(cleaned) && !candidates.includes(cleaned)) {
+      candidates.push(cleaned);
+    }
+  }
+  return candidates;
 }
 
 function weatherForecastIndex(queries: string[]): number {
@@ -106,34 +147,52 @@ export async function searchWeather(
   queries: string[],
   signal?: AbortSignal
 ): Promise<WeatherResult[]> {
-  const location = extractWeatherLocation(queries);
-  if (!location) {
+  const locations = extractWeatherLocations(queries);
+  if (locations.length === 0) {
     logger.warn("weather", "missing location", { queries });
     return [];
   }
 
-  // 地理编码
-  const geocodingURL = new URL("https://geocoding-api.open-meteo.com/v1/search");
-  geocodingURL.searchParams.set("name", location);
-  geocodingURL.searchParams.set("count", "5");
-  geocodingURL.searchParams.set("language", "zh");
-  geocodingURL.searchParams.set("format", "json");
+  // 地理编码：按候选顺序尝试，命中即停；第一个写法成功时不额外发请求
+  let place: OpenMeteoGeocodingResult | undefined;
+  let matchedLocation = "";
+  for (const location of locations.slice(0, 3)) {
+    const geocodingURL = new URL("https://geocoding-api.open-meteo.com/v1/search");
+    geocodingURL.searchParams.set("name", location);
+    geocodingURL.searchParams.set("count", "5");
+    geocodingURL.searchParams.set("language", "zh");
+    geocodingURL.searchParams.set("format", "json");
 
-  const geocodingResponse = await fetchWithTimeout(geocodingURL, 12000, { signal });
-  if (!geocodingResponse.ok) {
-    throw new Error(`天气地点查询失败: HTTP ${geocodingResponse.status}`);
+    const geocodingResponse = await fetchWithTimeout(geocodingURL, 12000, { signal });
+    if (!geocodingResponse.ok) {
+      throw new Error(`天气地点查询失败: HTTP ${geocodingResponse.status}`);
+    }
+
+    const geocoding = (await geocodingResponse.json()) as OpenMeteoGeocodingResponse;
+    const candidates = geocoding.results ?? [];
+    const found =
+      candidates.find((item) => item.name === location && item.country === "中国") ??
+      candidates.find((item) => item.country === "中国") ??
+      candidates[0];
+
+    if (found?.name && found.latitude !== undefined && found.longitude !== undefined) {
+      place = found;
+      matchedLocation = location;
+      break;
+    }
+    logger.warn("weather", "location candidate not found", { location });
   }
 
-  const geocoding = (await geocodingResponse.json()) as OpenMeteoGeocodingResponse;
-  const candidates = geocoding.results ?? [];
-  const place =
-    candidates.find((item) => item.name === location && item.country === "中国") ??
-    candidates.find((item) => item.country === "中国") ??
-    candidates[0];
-
   if (!place?.name || place.latitude === undefined || place.longitude === undefined) {
-    logger.warn("weather", "location not found", { location });
+    logger.warn("weather", "location not found", { locations });
     return [];
+  }
+  if (matchedLocation !== locations[0]) {
+    logger.info("weather", "location normalized", {
+      requested: locations[0],
+      matched: matchedLocation,
+      resolved: place.name,
+    });
   }
 
   // 天气预报
@@ -216,7 +275,8 @@ export async function searchWeather(
   ].filter(Boolean).join("；");
 
   logger.info("weather", "forecast completed", {
-    requestedLocation: location,
+    requestedLocation: locations[0],
+    matchedLocation,
     resolvedLocation: displayName,
     latitude: place.latitude,
     longitude: place.longitude,

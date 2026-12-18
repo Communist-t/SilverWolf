@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import OpenAI from "openai";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import { config } from "../config.js";
@@ -19,6 +20,13 @@ import {
 } from "../llm/model-configs.js";
 import { logger } from "../logger.js";
 import { listSkills } from "../tools/skill-manager.js";
+import { assertSafeModelBaseUrl, authorizeSettings, UnsafeBaseUrlError } from "./settings-guard.js";
+import {
+  getTtsEnginePreference,
+  setTtsEnginePreference,
+  isTtsEngineId,
+  listTtsEngines,
+} from "../tts/tts-settings.js";
 
 export const settingsRoute = new Hono();
 
@@ -61,6 +69,16 @@ function safeModelTestError(error: unknown): string {
     .slice(0, 240);
 }
 
+/** 模型配置是全局的，写操作与连通性测试都要过身份闸 */
+async function denySettingsMutation(c: Context) {
+  const denial = await authorizeSettings(c);
+  return denial ? c.json({ error: denial.error }, denial.status) : null;
+}
+
+function normalizeBaseUrl(value: string): string {
+  return value.trim().replace(/\/+$/, "").toLowerCase();
+}
+
 settingsRoute.get("/models", async (c) => {
   const models = (await listLlmModelConfigs()).map(toPublicModelConfig);
   let activeModel: PublicLlmModelConfig | null = null;
@@ -89,17 +107,56 @@ settingsRoute.get("/skills", (c) => {
   });
 });
 
+// ── TTS 引擎选择（同级选项，不做自动降级） ────────────────
+
+settingsRoute.get("/tts", async (c) => {
+  const engine = await getTtsEnginePreference();
+  return c.json({ engine, engines: listTtsEngines() });
+});
+
+settingsRoute.put("/tts", async (c) => {
+  const denied = await denySettingsMutation(c);
+  if (denied) return denied;
+  const payload = await c.req.json<{ engine?: unknown }>().catch(() => null);
+  if (!payload || !isTtsEngineId(payload.engine)) {
+    return c.json({ error: "engine 必须是 cosyvoice / minimax / edge 之一" }, 400);
+  }
+  await setTtsEnginePreference(payload.engine);
+  logger.info("settings", "tts engine changed", { engine: payload.engine });
+  return c.json({ engine: payload.engine, engines: listTtsEngines() });
+});
+
 settingsRoute.post("/models/test", async (c) => {
+  const denied = await denySettingsMutation(c);
+  if (denied) return denied;
   try {
     const input = parseModelTestInput(await c.req.json<Record<string, unknown>>());
     const savedModel = input.modelId ? await getLlmModelConfig(input.modelId) : null;
+    // 只有目标地址与已保存配置一致时，才允许复用库里的 API Key；
+    // 否则等于"拿你的真钥匙去开别人家的门"，直接拒绝。
+    const storedKey = savedModel?.apiKey ?? "";
+    const reuseStoredKey =
+      savedModel !== null &&
+      normalizeBaseUrl(input.baseURL) === normalizeBaseUrl(savedModel.baseURL);
     const resolvedInput: UpsertLlmModelInput = {
       label: input.label || "模型测试",
       provider: input.provider,
       baseURL: input.baseURL,
       model: input.model,
-      apiKey: input.apiKey.trim() || savedModel?.apiKey || "",
+      apiKey: input.apiKey.trim() || (reuseStoredKey ? storedKey : ""),
     };
+    if (!resolvedInput.apiKey) {
+      return c.json(
+        { error: "测试新地址时必须重新填写 API Key（不会复用已保存的密钥）" },
+        400
+      );
+    }
+    try {
+      await assertSafeModelBaseUrl(resolvedInput.baseURL);
+    } catch (err) {
+      if (err instanceof UnsafeBaseUrlError) return c.json({ error: err.message }, 400);
+      throw err;
+    }
     const errors = validateLlmModelInput(resolvedInput);
     if (errors.length > 0) return c.json({ error: errors.join("；") }, 400);
 
@@ -145,10 +202,18 @@ settingsRoute.post("/models/test", async (c) => {
 });
 
 settingsRoute.post("/models", async (c) => {
+  const denied = await denySettingsMutation(c);
+  if (denied) return denied;
   try {
     const input = parseModelInput(await c.req.json<Record<string, unknown>>());
     const errors = validateLlmModelInput(input);
     if (errors.length > 0) return c.json({ error: errors.join("；") }, 400);
+    try {
+      await assertSafeModelBaseUrl(input.baseURL);
+    } catch (err) {
+      if (err instanceof UnsafeBaseUrlError) return c.json({ error: err.message }, 400);
+      throw err;
+    }
     const model = await createLlmModelConfig(input);
     logger.info("settings", "llm model created", {
       modelId: model.id,
@@ -163,8 +228,18 @@ settingsRoute.post("/models", async (c) => {
 });
 
 settingsRoute.patch("/models/:modelId", async (c) => {
+  const denied = await denySettingsMutation(c);
+  if (denied) return denied;
   try {
     const input = parsePartialModelInput(await c.req.json<Record<string, unknown>>());
+    if (input.baseURL !== undefined) {
+      try {
+        await assertSafeModelBaseUrl(input.baseURL);
+      } catch (err) {
+        if (err instanceof UnsafeBaseUrlError) return c.json({ error: err.message }, 400);
+        throw err;
+      }
+    }
     const updated = await updateLlmModelConfig(c.req.param("modelId"), input);
     if (!updated) return c.json({ error: "模型配置不存在或不可编辑" }, 404);
     logger.info("settings", "llm model updated", {
@@ -180,6 +255,8 @@ settingsRoute.patch("/models/:modelId", async (c) => {
 });
 
 settingsRoute.post("/models/:modelId/activate", async (c) => {
+  const denied = await denySettingsMutation(c);
+  if (denied) return denied;
   const activeModel = await setActiveLlmModelConfig(c.req.param("modelId"));
   if (!activeModel) return c.json({ error: "模型配置不存在" }, 404);
   logger.info("settings", "llm model activated", {
@@ -191,6 +268,8 @@ settingsRoute.post("/models/:modelId/activate", async (c) => {
 });
 
 settingsRoute.delete("/models/:modelId", async (c) => {
+  const denied = await denySettingsMutation(c);
+  if (denied) return denied;
   const deleted = await deleteLlmModelConfig(c.req.param("modelId"));
   return deleted
     ? c.json({ ok: true })

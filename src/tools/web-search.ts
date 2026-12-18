@@ -9,7 +9,6 @@
  */
 
 import * as cheerio from "cheerio";
-import { fetch } from "undici";
 import { logger } from "../logger.js";
 import { config } from "../config.js";
 import type { SearchIntent } from "./tool-router.js";
@@ -19,7 +18,6 @@ import {
   resolvesToPublicHttpTarget,
 } from "./network-safety.js";
 import { fetchWithTimeout, withRetry } from "./http-utils.js";
-import { searchWeather } from "./weather-skill.js";
 
 export interface WebSearchResult {
   title: string;
@@ -200,9 +198,8 @@ function sourceAuthority(url: string): number {
 }
 
 /** 检测营销/推广内容 */
-function isSponsoredContent(title: string, snippet: string, url: string): boolean {
+function isSponsoredContent(title: string, snippet: string): boolean {
   const text = `${title} ${snippet}`.toLowerCase();
-  const hostname = getHostname(url);
 
   // 营销关键词检测
   const sponsorPatterns = [
@@ -291,7 +288,7 @@ function scoreResult(
 
   // 降权
   if (result.sourceType === "social") score -= 3;
-  if (isSponsoredContent(result.title, result.snippet, result.url)) score -= 15;
+  if (isSponsoredContent(result.title, result.snippet)) score -= 15;
   if (/login|signin|账户|广告/.test(combined)) score -= 5;
 
   return score;
@@ -447,7 +444,6 @@ interface TavilySearchResponse {
 async function searchTavily(
   queries: string[],
   maxResults: number,
-  intent: SearchIntent,
   signal?: AbortSignal
 ): Promise<WebSearchResult[]> {
   const apiKey = process.env.TAVILY_API_KEY;
@@ -456,6 +452,7 @@ async function searchTavily(
     return [];
   }
 
+  // Tavily 不支持按意图切换 topic，固定用 general
   const topic = "general";
   const settled = await Promise.allSettled(
     queries.map(async (query) => {
@@ -596,10 +593,16 @@ async function searchBrave(
   );
 }
 
+// DuckDuckGo 在部分网络下会连续超时（每次 12s，重试后 24s），短时间内没有恢复可能；
+// 设一个冷却窗口，期间直接跳过，避免每个查询都白等两轮超时。
+const DUCKDUCKGO_COOLDOWN_MS = 10 * 60_000;
+let duckDuckGoCooldownUntil = 0;
+
 async function searchOneQuery(query: string, signal?: AbortSignal): Promise<WebSearchResult[]> {
+  const duckAllowed = Date.now() >= duckDuckGoCooldownUntil;
   // 并行搜索 DuckDuckGo 和 Bing，避免 DuckDuckGo 不可达时等待超时
   const [duckSettled, bingSettled] = await Promise.allSettled([
-    searchDuckDuckGo(query, signal),
+    duckAllowed ? searchDuckDuckGo(query, signal) : Promise.resolve<WebSearchResult[]>([]),
     searchBing(query, signal),
   ]);
 
@@ -610,6 +613,13 @@ async function searchOneQuery(query: string, signal?: AbortSignal): Promise<WebS
         query,
         error: error.message,
       });
+      if (/请求超时|timed out|timeout|UND_ERR|ECONN|ETIMEDOUT|ENETUNREACH/i.test(error.message)) {
+        duckDuckGoCooldownUntil = Date.now() + DUCKDUCKGO_COOLDOWN_MS;
+        logger.warn("web-search", "duckduckgo paused after network failure", {
+          cooldownMinutes: DUCKDUCKGO_COOLDOWN_MS / 60_000,
+          error: error.message.slice(0, 200),
+        });
+      }
     }
   }
 
@@ -902,7 +912,7 @@ export async function searchWeb(
   });
 
   if (provider === "tavily" || provider === "auto") {
-    rawResults = await withRetry("tavily", () => searchTavily(queries, maxResults, intent, options.signal), options.signal);
+    rawResults = await withRetry("tavily", () => searchTavily(queries, maxResults, options.signal), options.signal);
     if (rawResults.length > 0) usedProvider = "tavily";
     logger.info("web-search", "tavily completed", {
       results: rawResults.length,

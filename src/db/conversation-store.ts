@@ -264,6 +264,33 @@ export async function getRecentMessages(
     .map((row) => ({ role: row.role, content: row.content }));
 }
 
+/**
+ * 按会话从数据库捞“带产物路径/下载链接”的助手消息。
+ * 用于上下文被压缩或闲聊顶掉之后，仍能定位上一轮生成的文件。
+ */
+export async function getRecentArtifactTexts(
+  sessionId: string,
+  limit = 5
+): Promise<string[]> {
+  const result = await pool.query<{ content: string }>(
+    `
+      SELECT content
+      FROM messages
+      WHERE session_id = $1
+        AND role = 'assistant'
+        AND (
+          content LIKE '%文件路径%'
+          OR content LIKE '%下载链接%/files/%'
+          OR content ~* '\\.(docx|pptx|pdf|md|txt|csv|xlsx)'
+        )
+      ORDER BY id DESC
+      LIMIT $2
+    `,
+    [sessionId, limit]
+  );
+  return result.rows.map((row) => row.content);
+}
+
 export async function getRecentStoredMessages(
   sessionId: string,
   limit = 100

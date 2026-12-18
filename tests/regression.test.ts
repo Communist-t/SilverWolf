@@ -1,5 +1,8 @@
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+
+// 回归测试里用本地 mock 服务器冒充模型服务，需要放行内网 baseURL
+process.env.LLM_ALLOW_PRIVATE_BASE_URL ??= "true";
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
@@ -30,6 +33,7 @@ import {
 } from "../src/tools/network-safety.js";
 import { collectConfigErrors } from "../src/utils/config-validation.js";
 import { isBearerTokenValid } from "../src/utils/auth.js";
+import { hashToken } from "../src/utils/password.js";
 
 const general: ToolConversationContext = {
   topic: "general",
@@ -271,6 +275,7 @@ test("页面布局结构保持稳定", () => {
   const messageRendererJs = readFileSync(join(process.cwd(), "public", "scripts", "ui", "message-renderer.js"), "utf8");
   const dialogsJs = readFileSync(join(process.cwd(), "public", "scripts", "ui", "dialogs.js"), "utf8");
   const apiClientJs = readFileSync(join(process.cwd(), "public", "scripts", "core", "api-client.js"), "utf8");
+  const emotionJs = readFileSync(join(process.cwd(), "public", "scripts", "modules", "live2d-emotion.js"), "utf8");
   const allContent = html + css + js + mainJs + chatUiJs + modelSettingsJs + sessionManagerJs + authJs + workspaceJs + messageRendererJs + dialogsJs + apiClientJs;
   
   const leftWorkspaceIndex = html.indexOf('class="left-workspace"');
@@ -302,7 +307,10 @@ test("页面布局结构保持稳定", () => {
   assert.doesNotMatch(shellCss, /max-width|margin:\s*0 auto|box-shadow/);
   assert.match(allContent, /async function responseError/);
   assert.match(allContent, /const fallbackError = "连接提前结束，未收到完整回复"/);
-  assert.match(allContent, /if \(errorMessage && !streamFailure\)/);
+  // 长任务通道：默认走 /chat/tasks + 事件流订阅，断线回放用 replace 覆盖全文
+  assert.match(allContent, /chat\/tasks\/\$\{taskId\}\/stream/);
+  assert.match(allContent, /assistant.rawText = payload.replace \? payload.content : assistant.rawText \+ payload.content/);
+  assert.match(allContent, /export async function attachRunningTask/);
   assert.match(allContent, /function appendSource/);
   assert.match(allContent, /link\.rel = "noopener noreferrer"/);
   assert.match(html, /id="renameSession"/);
@@ -313,6 +321,14 @@ test("页面布局结构保持稳定", () => {
   assert.match(html, /id="live2d-stage"/);
   assert.doesNotMatch(html, /\/assets\/silver-wolf-character-chat\.png/);
   assert.match(html, /\/assets\/silver-wolf-avatar\.png/);
+  // 情绪状态机链路（感知层）：状态持久化 + 周期衰减 + 摘要透传后端
+  assert.match(emotionJs, /export function triggerEmotion/);
+  assert.match(emotionJs, /export function getEmotionSummary/);
+  assert.match(emotionJs, /DECAY_INTERVAL_MS = 60_000/);
+  assert.match(emotionJs, /DECAY_FACTOR = 0\.8/);
+  assert.match(emotionJs, /localStorage\.setItem\(STATE_KEY/);
+  assert.match(js, /import \{ getEmotionSummary \} from "\.\/live2d-emotion\.js"/);
+  assert.match(js, /emotion: emotion\.emotion, intensity: emotion\.intensity/);
   assert.match(css, /\.message\.assistant::before\s*\{[\s\S]*?background-image: url\("\/assets\/silver-wolf-avatar\.png(?:\?v=1)?"\)/);
   assert.doesNotMatch(css, /\.message\.assistant::before\s*\{[\s\S]*?content: "SW"/);
   assert.match(css, /\.message\.user::after\s*\{[\s\S]*?background-image: var\(--user-avatar-image, url\("\/assets\/silver-wolf-avatar\.png(?:\?v=1)?"\)\)/);
@@ -932,8 +948,8 @@ test("HTTP 健康检查与会话 CRUD", async () => {
     ["profile-user", "profile@example.com", "unused-hash", "旧用户名", "", "user", "2026-06-14T00:00:00.000Z"]
   );
   await pool.query(
-    "INSERT INTO user_tokens (token, user_id, created_at) VALUES ($1, $2, $3)",
-    ["profile-token", "profile-user", "2026-06-14T00:00:00.000Z"]
+    "INSERT INTO user_tokens (token, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
+    [hashToken("profile-token"), "profile-user", "2026-06-14T00:00:00.000Z", "2099-01-01T00:00:00.000Z"]
   );
 
   const avatarUrl = "data:image/webp;base64,UklGRg==";
@@ -971,8 +987,8 @@ test("HTTP 健康检查与会话 CRUD", async () => {
     ["profile-admin", "profile-admin@example.com", "unused-hash", "系统管理员", "", "admin", "2026-06-15T00:00:00.000Z"]
   );
   await pool.query(
-    "INSERT INTO user_tokens (token, user_id, created_at) VALUES ($1, $2, $3)",
-    ["profile-admin-token", "profile-admin", "2026-06-15T00:00:00.000Z"]
+    "INSERT INTO user_tokens (token, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
+    [hashToken("profile-admin-token"), "profile-admin", "2026-06-15T00:00:00.000Z", "2099-01-01T00:00:00.000Z"]
   );
 
   const lockedAdminName = await app.request("/auth/user", {
@@ -1147,8 +1163,8 @@ test("永久记忆跨会话累计、召回并支持遗忘", async () => {
     ["memory-user", "memory@example.com", "unused-hash", "记忆测试玩家", "", "user", "2026-06-15T00:00:00.000Z"]
   );
   await pool.query(
-    "INSERT INTO user_tokens (token, user_id, created_at) VALUES ($1, $2, $3)",
-    ["memory-token", "memory-user", "2026-06-15T00:00:00.000Z"]
+    "INSERT INTO user_tokens (token, user_id, created_at, expires_at) VALUES ($1, $2, $3, $4)",
+    [hashToken("memory-token"), "memory-user", "2026-06-15T00:00:00.000Z", "2099-01-01T00:00:00.000Z"]
   );
 
   const headers = {

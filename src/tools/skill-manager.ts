@@ -9,16 +9,12 @@ import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync, unlinkSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { logger } from "../logger.js";
 import { searchWeather as weatherSearch } from "./weather-skill.js";
 import { searchWeb } from "./web-search.js";
 
 const execFileAsync = promisify(execFile);
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
 
 // 技能根目录（skills/ 文件夹）。
 // 服务从项目根目录启动，使用 cwd 解析可同时兼容 tsx 开发与 dist 编译运行；

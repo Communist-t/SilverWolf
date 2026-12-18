@@ -3,7 +3,7 @@
  * 替代 chat-app.js 中的全局 let 变量，提供集中式状态和变更通知
  */
 
-import { apiFetch, apiGet, apiDelete, apiPatch } from "./api-client.js";
+import { apiFetch } from "./api-client.js";
 
 // ─── 常量 ────────────────────────────────────────────────
 const ACTIVE_SESSION_KEY = "silver-wolf-active-session";

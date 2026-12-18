@@ -11,6 +11,8 @@ import { sendMessage, sendMessageCore, type ChatEvent } from "../agent/chat-agen
 import { logger } from "../logger.js";
 import { config } from "../config.js";
 import { resolveMemoryOwnerId } from "../agent/long-term-memory.js";
+import { DEFAULT_OWNER_ID, ownsSession } from "../agent/session-access.js";
+import { touchActive } from "../channels/presence-store.js";
 
 const chatRoute = new Hono();
 const activeRequests = new Map<string, AbortController>();
@@ -21,7 +23,7 @@ const SAFE_ID_PATTERN = /^[a-zA-Z0-9._:-]+$/;
 const MAX_ATTACHMENTS = 8;
 const MAX_ATTACHMENT_DATA_LENGTH = 12 * 1024 * 1024; // base64 长度上限，约 9MB 原始数据
 
-function validateChatInput(message: unknown, sessionId: unknown): { error: string; status: number } | null {
+export function validateChatInput(message: unknown, sessionId: unknown): { error: string; status: number } | null {
   if (typeof message !== "string" || !message.trim()) return { error: "缺少 message 字段", status: 400 };
   if (message.length > MAX_MESSAGE_LENGTH) return { error: `消息过长，最多 ${MAX_MESSAGE_LENGTH} 个字符`, status: 413 };
   if (typeof sessionId !== "string" || !sessionId.trim()) return { error: "sessionId 不能为空", status: 400 };
@@ -31,7 +33,7 @@ function validateChatInput(message: unknown, sessionId: unknown): { error: strin
   return null;
 }
 
-function validateAttachments(attachments: unknown): { error: string; status: number } | null {
+export function validateAttachments(attachments: unknown): { error: string; status: number } | null {
   if (attachments === undefined || attachments === null) return null;
   if (!Array.isArray(attachments)) return { error: "attachments 必须是数组", status: 400 };
   if (attachments.length > MAX_ATTACHMENTS) {
@@ -107,10 +109,18 @@ chatRoute.post("/", async (c) => {
 
   const { message } = body;
   const sessionId = body.sessionId ?? "default";
-  const memoryOwnerId = (await resolveMemoryOwnerId(c.req.header("X-User-Token"))) ?? "local-default";
+  const memoryOwnerId = (await resolveMemoryOwnerId(c.req.header("X-User-Token"))) ?? DEFAULT_OWNER_ID;
+
+  // 记录用户活跃（主动关怀的感知依据）；情绪摘要可选透传
+  const emotion = (body as { emotion?: { emotion?: string; intensity?: number } }).emotion;
+  void touchActive(memoryOwnerId, emotion?.emotion, emotion?.intensity).catch(() => undefined);
 
   const validationError = validateChatInput(message, sessionId);
   if (validationError) return c.json({ error: validationError.error }, validationError.status as any);
+
+  if (!(await ownsSession(sessionId, memoryOwnerId))) {
+    return c.json({ error: "无权访问该会话" }, 403);
+  }
 
   let request: ReturnType<typeof requestController>;
   try {
@@ -175,13 +185,21 @@ chatRoute.post("/stream", async (c) => {
 
   const { message } = body;
   const sessionId = body.sessionId ?? "default";
-  const memoryOwnerId = (await resolveMemoryOwnerId(c.req.header("X-User-Token"))) ?? "local-default";
+  const memoryOwnerId = (await resolveMemoryOwnerId(c.req.header("X-User-Token"))) ?? DEFAULT_OWNER_ID;
+
+  // 记录用户活跃（主动关怀的感知依据）
+  const emotion = (body as { emotion?: { emotion?: string; intensity?: number } }).emotion;
+  void touchActive(memoryOwnerId, emotion?.emotion, emotion?.intensity).catch(() => undefined);
 
   const validationError = validateChatInput(message, sessionId);
   if (validationError) return c.json({ error: validationError.error }, validationError.status as any);
 
   const attachmentError = validateAttachments(body.attachments);
   if (attachmentError) return c.json({ error: attachmentError.error }, attachmentError.status as any);
+
+  if (!(await ownsSession(sessionId, memoryOwnerId))) {
+    return c.json({ error: "无权访问该会话" }, 403);
+  }
 
   logger.info("chat-stream", "request started", {
     requestId,

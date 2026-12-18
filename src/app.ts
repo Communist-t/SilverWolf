@@ -2,17 +2,29 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { bodyLimit } from "hono/body-limit";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { spawn } from "node:child_process";
 import { chatRoute } from "./routes/chat.js";
 import { historyRoute } from "./routes/history.js";
 import { authRoute } from "./routes/auth.js";
 import { memoryRoute } from "./routes/memory.js";
 import { settingsRoute } from "./routes/settings.js";
+import { remindersRoute } from "./routes/reminders.js";
+import { eventsRoute } from "./routes/events.js";
+import { ttsRoute } from "./routes/tts.js";
+import { chatTasksRoute } from "./routes/chat-tasks.js";
 import { getConversationCacheStats } from "./agent/chat-agent.js";
 import { getSearchCacheStats } from "./tools/web-search.js";
+import { getEventBusStats } from "./events/event-bus.js";
+import { getTtsStats } from "./tts/tts-service.js";
+import { transportStats } from "./channels/transport.js";
+import { outboxStats } from "./channels/outbox-store.js";
+import { proactiveStats } from "./channels/proactive-service.js";
 import { logger } from "./logger.js";
 import { config } from "./config.js";
 import { isBearerTokenValid } from "./utils/auth.js";
+import { isDownloadableGeneratedFile } from "./tools/generated-file-store.js";
 
 export function createApp(options: { authToken?: string } = {}): Hono {
   const app = new Hono();
@@ -53,7 +65,10 @@ export function createApp(options: { authToken?: string } = {}): Hono {
       c.req.path.startsWith("/chat") ||
       c.req.path.startsWith("/history") ||
       c.req.path.startsWith("/memory") ||
-      c.req.path.startsWith("/settings")
+      c.req.path.startsWith("/settings") ||
+      c.req.path.startsWith("/reminders") ||
+      c.req.path.startsWith("/events") ||
+      c.req.path.startsWith("/tts")
     ) {
       c.header("Cache-Control", "no-store");
     }
@@ -62,7 +77,7 @@ export function createApp(options: { authToken?: string } = {}): Hono {
     c.header("X-Content-Type-Options", "nosniff");
     c.header("X-Frame-Options", "DENY");
     c.header("Referrer-Policy", "no-referrer");
-    c.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    c.header("Permissions-Policy", "camera=(), geolocation=()");
   });
 
   app.get("/auth/status", (c) => {
@@ -84,13 +99,16 @@ export function createApp(options: { authToken?: string } = {}): Hono {
       return await next();
     }
     
-    const protectsChatApi =
-      c.req.path.startsWith("/chat") && c.req.method !== "GET";
+    const protectsChatApi = c.req.path.startsWith("/chat") && c.req.method !== "GET";
+    // 任务接口是 GET 也会泄漏原始消息与回复，必须一并保护
+    const protectsChatTasks = c.req.path.startsWith("/chat/tasks");
     const protectedRoute =
       protectsChatApi ||
+      protectsChatTasks ||
       c.req.path.startsWith("/history") ||
       c.req.path.startsWith("/memory") ||
-      c.req.path.startsWith("/settings");
+      c.req.path.startsWith("/settings") ||
+      c.req.path.startsWith("/reminders");
     if (
       protectedRoute &&
       authToken &&
@@ -105,8 +123,22 @@ export function createApp(options: { authToken?: string } = {}): Hono {
     await next();
   });
 
-  app.get("/health", (c) =>
-    c.json({
+  app.get("/health", async (c) => {
+    // 通道与出站统计依赖数据库；库不可用时降级为 null，健康检查本身不失败
+    let outbox: Awaited<ReturnType<typeof outboxStats>> | null = null;
+    let proactive: Awaited<ReturnType<typeof proactiveStats>> | null = null;
+    try {
+      outbox = await outboxStats();
+    } catch {
+      outbox = null;
+    }
+    try {
+      proactive = await proactiveStats();
+    } catch {
+      proactive = null;
+    }
+
+    return c.json({
       status: "ok",
       character: "Silver Wolf",
       service: "silver-wolf-agent",
@@ -114,15 +146,71 @@ export function createApp(options: { authToken?: string } = {}): Hono {
         conversations: getConversationCacheStats(),
         search: getSearchCacheStats(),
       },
-    })
-  );
+      events: getEventBusStats(),
+      tts: getTtsStats(),
+      channels: transportStats(),
+      outbox,
+      proactive,
+    });
+  });
+  app.route("/chat/tasks", chatTasksRoute);
   app.route("/chat", chatRoute);
   app.route("/history", historyRoute);
   app.route("/auth", authRoute);
   app.route("/memory", memoryRoute);
   app.route("/settings", settingsRoute);
+  app.route("/reminders", remindersRoute);
+  app.route("/events", eventsRoute);
+  app.route("/tts", ttsRoute);
 
   // 技能生成文件的下载端点 —— 产物统一落在 data/generated/，供前端下载
+  // 直接在本机用默认程序打开发送生成的文档（仅允许本机访问，防止局域网远程触发）
+  app.get("/files/:name/open", (c) => {
+    const host = (c.req.header("host") ?? "").split(":")[0].replace(/^\[|\]$/g, "");
+    const isLocalHost =
+      host === "localhost" ||
+      host === "::1" ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    if (!isLocalHost) {
+      return c.json({ error: "仅允许在本机或局域网内打开文件" }, 403);
+    }
+    const name = c.req.param("name");
+    if (
+      !name ||
+      name !== decodeURIComponent(name) ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      name === "." ||
+      name === ".."
+    ) {
+      return c.json({ error: "文件名不合法" }, 400);
+    }
+    const absolutePath = resolve(process.cwd(), "data", "generated", name);
+    if (!existsSync(absolutePath) || !isDownloadableGeneratedFile(absolutePath)) {
+      return c.json({ error: "文件不存在或已删除" }, 404);
+    }
+    try {
+      // detached 启动系统默认程序（Word/WPS/浏览器），不阻塞请求
+      spawn("cmd.exe", ["/c", "start", "", absolutePath], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      }).unref();
+      const safeName = name.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return c.html(
+        `<!doctype html><meta charset="utf-8"><title>已打开</title><body style="font-family:system-ui,sans-serif;padding:24px"><p>已在本机打开：${safeName}</p><p style="color:#888">本页会自动关闭。</p><script>setTimeout(function(){window.close()},1000)</script>`
+      );
+    } catch (err) {
+      return c.json(
+        { error: `打开文件失败：${err instanceof Error ? err.message : String(err)}` },
+        500
+      );
+    }
+  });
+
   app.get("/files/:name", (c) => {
     const name = c.req.param("name");
     if (!name || name !== decodeURIComponent(name) || name.includes("/") || name.includes("\\") || name === "." || name === "..") {
@@ -182,6 +270,9 @@ export function createApp(options: { authToken?: string } = {}): Hono {
       path.startsWith("/auth") ||
       path.startsWith("/memory") ||
       path.startsWith("/settings") ||
+      path.startsWith("/reminders") ||
+      path.startsWith("/events") ||
+      path.startsWith("/tts") ||
       path.startsWith("/health");
     if (!isApiPath) {
       try {

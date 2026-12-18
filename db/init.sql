@@ -157,3 +157,144 @@ CREATE TABLE IF NOT EXISTS llm_model_configs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_model_configs_single_active
     ON llm_model_configs(active)
     WHERE active = 1;
+
+-- ============================================================
+-- 10. reminders — 主动提醒（感知层）
+--    remind_at 为到期时间（ISO 8601 文本），repeat 支持 none/daily/weekly
+-- ============================================================
+CREATE TABLE IF NOT EXISTS reminders (
+    id           TEXT PRIMARY KEY,
+    owner_id     TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    message      TEXT NOT NULL,
+    remind_at    TEXT NOT NULL,
+    repeat       TEXT NOT NULL DEFAULT 'none' CHECK (repeat IN ('none', 'daily', 'weekly')),
+    status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'fired', 'cancelled')),
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reminders_owner_status
+    ON reminders(owner_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_reminders_remind_at
+    ON reminders(status, remind_at);
+
+-- ============================================================
+-- 11. agent_tasks — 长任务（后台运行 / 断线重连 / 可取消）
+-- ============================================================
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    id               TEXT PRIMARY KEY,
+    session_id       TEXT NOT NULL,
+    owner_id         TEXT NOT NULL DEFAULT 'local-default',
+    message          TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'queued',   -- queued|running|done|partial|blocked|error|cancelled|interrupted
+    reply            TEXT,
+    error            TEXT,
+    rounds           INTEGER NOT NULL DEFAULT 0,
+    tool_calls       INTEGER NOT NULL DEFAULT 0,
+    cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    parent_task_id   TEXT,
+    created_at       TEXT NOT NULL,
+    started_at       TEXT,
+    finished_at      TEXT,
+    updated_at       TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_session
+    ON agent_tasks(session_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_agent_tasks_status
+    ON agent_tasks(status);
+
+-- 任务事件流：步骤 / 来源卡片 / 正文检查点（delta 不逐条落库，按秒打快照）
+CREATE TABLE IF NOT EXISTS agent_task_events (
+    id         SERIAL PRIMARY KEY,
+    task_id    TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL,
+    type       TEXT NOT NULL,
+    name       TEXT,
+    content    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_task_events_task_seq
+    ON agent_task_events(task_id, seq);
+
+-- ============================================================
+-- 12. channel_bindings — 通道会话映射
+--     外部 IM 账号（微信 wxid / QQ uin） ↔ 内部 owner_id / session_id
+--     一个外部身份在同一通道只绑定一个内部身份。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS channel_bindings (
+    id                  SERIAL PRIMARY KEY,
+    channel             TEXT NOT NULL CHECK (channel IN ('web','wechat','qq')),
+    external_id         TEXT NOT NULL,
+    external_name       TEXT NOT NULL DEFAULT '',
+    owner_id            TEXT NOT NULL DEFAULT 'local-default',
+    session_id          TEXT NOT NULL DEFAULT 'default',
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE(channel, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_bindings_owner
+    ON channel_bindings(owner_id);
+
+-- ============================================================
+-- 13. outbox_messages — 出站消息离线箱
+--     Agent 主动/被动产生的消息先落库，再由 Transport 投递；
+--     通道离线时保持 pending，重连后补发，避免「页面/通道一关消息就丢」。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS outbox_messages (
+    id              SERIAL PRIMARY KEY,
+    channel         TEXT NOT NULL CHECK (channel IN ('web','wechat','qq')),
+    receiver_id     TEXT NOT NULL,
+    owner_id        TEXT NOT NULL DEFAULT 'local-default',
+    session_id      TEXT NOT NULL DEFAULT 'default',
+    source          TEXT NOT NULL DEFAULT 'reply' CHECK (source IN ('reply','proactive','reminder')),
+    text            TEXT NOT NULL,
+    with_voice      INTEGER NOT NULL DEFAULT 0 CHECK (with_voice IN (0, 1)),
+    voice           TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','delivered','failed','skipped')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    last_error      TEXT,
+    created_at      TEXT NOT NULL,
+    delivered_at    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_status_created
+    ON outbox_messages(status, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_owner
+    ON outbox_messages(owner_id, status);
+
+-- ============================================================
+-- 14. user_presence — 用户状态档案（主动关怀的感知依据）
+--     记录最近活跃、近期情绪、未完成事项等；主动消息生成时读取，避免凭空问候。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS user_presence (
+    owner_id            TEXT PRIMARY KEY,
+    last_active_at      TEXT,
+    last_message_at     TEXT,
+    recent_emotion      TEXT NOT NULL DEFAULT 'neutral',
+    recent_emotion_intensity REAL NOT NULL DEFAULT 0,
+    notes               TEXT NOT NULL DEFAULT '',
+    proactive_count_today INTEGER NOT NULL DEFAULT 0,
+    proactive_date      TEXT NOT NULL DEFAULT '',
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+-- 全局应用设置（key/value）：如 TTS 引擎选择等用户可在设置面板里改的偏好
+CREATE TABLE IF NOT EXISTS app_settings (
+    key            TEXT PRIMARY KEY,
+    value          TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+-- 增量列：已建库的环境补上「上次主动消息时间」，用于两条主动消息的最小间隔判定。
+-- CREATE TABLE IF NOT EXISTS 不会给既有表补列，因此单独 ALTER（幂等）。
+ALTER TABLE user_presence
+    ADD COLUMN IF NOT EXISTS last_proactive_at TEXT;

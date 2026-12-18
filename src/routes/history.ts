@@ -353,6 +353,16 @@ historyRoute.post("/sessions/batch-delete", async (c) => {
     return c.json({ error: "部分会话正在生成回复，请停止生成后再删除", activeIds }, 409);
   }
 
+  // 批量删除是破坏性操作，必须逐个校验归属，不能只信客户端传进来的 id
+  const ownerId = await resolveOwner(c);
+  const forbidden: string[] = [];
+  for (const sessionId of ids) {
+    if (!(await checkSessionOwnership(sessionId, ownerId))) forbidden.push(sessionId);
+  }
+  if (forbidden.length > 0) {
+    return c.json({ error: "部分会话不存在或无权访问", forbidden }, 403);
+  }
+
   const deleted: string[] = [];
   for (const sessionId of ids) {
     if (await removeSession(sessionId)) deleted.push(sessionId);

@@ -12,7 +12,7 @@ import { emit, EventNames } from "../core/events.js";
 import { showToast, showActionError, openActionDialog } from "../ui/dialogs.js";
 
 /**
- * 服务商 → 常用模型 ID 建议（用于“模型类型”datalist）
+ * 服务商 → 常用模型 ID 建议（用于“模型名称”datalist）
  * 仅保留当前真实有效的官方模型。
  */
 const MODEL_PRESET_GROUPS = {
@@ -23,7 +23,7 @@ const MODEL_PRESET_GROUPS = {
 };
 
 const FORM_INPUT_IDS = [
-  "modelConfigLabel", "modelConfigProvider", "modelConfigBaseUrl",
+  "msTypeCombo", "modelConfigProvider", "modelConfigBaseUrl",
   "modelConfigModel", "modelConfigApiKey",
 ];
 
@@ -91,7 +91,7 @@ function modelIconHtml(model) {
 
 function captureModelFormState() {
   return {
-    label: document.getElementById("modelConfigLabel")?.value,
+    label: document.getElementById("msTypeCombo")?.value,
     provider: document.getElementById("modelConfigProvider")?.value,
     baseUrl: document.getElementById("modelConfigBaseUrl")?.value,
     model: document.getElementById("modelConfigModel")?.value,
@@ -168,8 +168,8 @@ function inferProviderName(provider, baseURL, model) {
 }
 
 /**
- * 根据“服务商”更新“模型类型”datalist 建议；
- * 支持自由输入任意服务商/模型类型（datalist 仅为建议）。
+ * 根据“服务商”更新“模型名称”datalist 建议；
+ * 支持自由输入任意模型名称（datalist 仅为建议）。
  */
 function syncModelPresetOptions(value) {
   const providerEl = document.getElementById("modelConfigProvider");
@@ -242,28 +242,13 @@ function updateEditingBadge(model) {
   badge.textContent = name ? `编辑：${name}` : "";
 }
 
-// ─── 渲染模型列表 ────────────────────────────────────────
+// ─── 渲染供应商列表 & 模型标签 ────────────────────────────
 
-/**
- * 按服务商分组渲染模型列表。
- * 组头显示服务商；每项主行为等宽加粗的模型 ID，副行为自定义名称（label），
- * 右侧中文状态徽标（使用中 / 内置 / 无 Key），解决"分不清模型区别"的困扰。
- */
-export function renderModelConfigs() {
-  const list = document.getElementById("modelConfigList");
-  if (!list) return;
+// 当前选中的供应商（左侧），用于过滤右侧模型标签
+let selectedProvider = null;
 
-  const models = getState("modelSettings")?.models || [];
-  const selectedId = getState("selectedModelConfigId");
-
-  if (models.length === 0) {
-    list.innerHTML = '<div class="ms-empty">暂无模型配置，点击「新建模型」添加</div>';
-    return;
-  }
-
-  list.innerHTML = "";
-
-  // 按服务商分组，保持 models 原始顺序
+/** 按服务商（inferProviderName 归一）归组，保持原始顺序 */
+function groupModelsByProvider(models) {
   const groups = [];
   const groupOf = new Map();
   for (const model of models) {
@@ -276,20 +261,100 @@ export function renderModelConfigs() {
     }
     g.models.push(model);
   }
+  return groups;
+}
 
-  for (const group of groups) {
-    const groupEl = document.createElement("div");
-    groupEl.className = "ms-group";
-    const head = document.createElement("div");
-    head.className = "ms-group-head";
-    head.textContent = group.name;
-    groupEl.appendChild(head);
-
-    for (const model of group.models) {
-      groupEl.appendChild(buildModelItem(model, selectedId));
-    }
-    list.appendChild(groupEl);
+/** 解析当前应高亮的供应商：显式选择 > 选中模型 > 激活模型 > 第一个 */
+function resolveSelectedProvider() {
+  const models = getState("modelSettings")?.models || [];
+  if (selectedProvider && models.some((m) => inferProviderName(m.provider, m.baseURL, m.model) === selectedProvider)) {
+    return selectedProvider;
   }
+  const selId = getState("selectedModelConfigId");
+  const sel = models.find((m) => m.id === selId);
+  const active = models.find((m) => m.active);
+  const ref = sel || active || models[0];
+  return ref ? inferProviderName(ref.provider, ref.baseURL, ref.model) : null;
+}
+
+/** 左侧：按供应商去重渲染供应商列表（每项 = 一个服务商） */
+function renderProviders() {
+  const list = document.getElementById("modelConfigList");
+  if (!list) return;
+  const models = getState("modelSettings")?.models || [];
+  list.innerHTML = "";
+  if (models.length === 0) {
+    list.innerHTML = '<div class="ms-empty">暂无模型配置，点击「添加模型」添加</div>';
+    return;
+  }
+  const current = resolveSelectedProvider();
+  for (const g of groupModelsByProvider(models)) {
+    list.appendChild(buildProviderItem(g.name, g.models, current));
+  }
+}
+
+/** 单个供应商项：图标 + 供应商名 + 模型数量 */
+function buildProviderItem(providerName, models, currentProvider) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = "ms-item ms-provider-item" + (providerName === currentProvider ? " selected" : "");
+  item.innerHTML = modelIconHtml(models[0])
+    + '<span class="ms-item-copy">'
+    + '<span class="ms-item-name ms-provider-name">' + esc(providerName) + '</span>'
+    + '<span class="ms-item-sub">' + models.length + ' 个模型</span>'
+    + '</span>'
+    + '<span class="ms-badge ms-badge-count">' + models.length + '</span>';
+  item.addEventListener("click", () => selectProvider(providerName));
+  return item;
+}
+
+/** 点击供应商：选中该供应商，右侧展示其模型标签并默认选中一个模型 */
+function selectProvider(providerName) {
+  selectedProvider = providerName;
+  const models = getState("modelSettings")?.models || [];
+  const group = groupModelsByProvider(models).find((g) => g.name === providerName) || { models: [] };
+  renderModelConfigs();
+  const selId = getState("selectedModelConfigId");
+  const stillInGroup = selId && group.models.some((m) => m.id === selId);
+  if (stillInGroup) return;
+  const target = group.models.find((m) => m.active) || group.models[0];
+  if (target) selectModelConfig(target);
+  else openModelSettingsDialog();
+}
+
+/** 右侧顶部：渲染当前供应商下的模型标签（chips） */
+function renderModelChips() {
+  const bar = document.getElementById("modelChipBar");
+  if (!bar) return;
+  const provider = resolveSelectedProvider();
+  const models = getState("modelSettings")?.models || [];
+  const group = groupModelsByProvider(models).find((g) => g.name === provider);
+  const list = group?.models || [];
+  if (list.length === 0) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    return;
+  }
+  bar.hidden = false;
+  const selId = getState("selectedModelConfigId");
+  bar.innerHTML = list.map((m) => {
+    const cls = ["ms-chip"];
+    if (m.id === selId) cls.push("selected");
+    if (m.active) cls.push("is-active");
+    let badge = "";
+    if (m.active) badge = '<span class="ms-chip-badge ok">使用中</span>';
+    else if (!m.hasApiKey) badge = '<span class="ms-chip-badge warn">无Key</span>';
+    return '<button type="button" class="' + cls.join(" ") + '" data-id="' + esc(m.id) + '">'
+      + '<span class="ms-chip-name">' + esc(m.model || m.label || "未命名") + '</span>'
+      + badge
+      + '</button>';
+  }).join("");
+}
+
+/** 统一的模型列表渲染入口：供应商列表 + 模型标签 */
+export function renderModelConfigs() {
+  renderProviders();
+  renderModelChips();
 }
 
 /** 构造单个模型列表项（主行 = 模型 ID，副行 = 自定义名称，右侧状态徽标） */
@@ -352,25 +417,52 @@ export async function loadModelSettings() {
 
 // ─── 弹窗操作 ────────────────────────────────────────────
 
-export async function openModelSettingsDialog(skipReset = false) {
+/** 新增供应商：清空供应商信息与模型字段，从零填写服务商名称/地址/秘钥 + 首个模型 */
+export function startNewProvider() {
+  selectedProvider = null;
+  openModelSettingsDialog(false, false);
+}
+
+/**
+ * 打开模型设置弹窗。
+ * @param skipReset  true 保留当前表单值（用于回填选中模型）；false 进入新建态
+ * @param keepProviderFields  true 继承当前选中供应商的服务商/地址/秘钥（添加模型）；false 全部清空（新增供应商）
+ */
+export async function openModelSettingsDialog(skipReset = false, keepProviderFields = true) {
   const dialog = document.getElementById("modelSettingsDialog");
   if (!dialog) return;
 
   dialog.hidden = false;
 
   if (!skipReset) {
-    // 新建模型：重置表单为空，不预填任何内容
+    // 新建：重置表单；添加模型时保留当前供应商信息，仅清空模型字段
     setSelectedModelConfigId(null);
     setSelectedModelSnapshot(null);
     const form = document.getElementById("modelConfigForm");
     if (form) form.reset();
     const apiKeyInput = document.getElementById("modelConfigApiKey");
     if (apiKeyInput) { apiKeyInput.value = ""; apiKeyInput.placeholder = "sk-... 必填"; apiKeyInput.type = "password"; }
-    updateConfigTitle("新建模型");
+    const providerInput = document.getElementById("modelConfigProvider");
+    const baseUrlInput = document.getElementById("modelConfigBaseUrl");
+    if (keepProviderFields) {
+      // 添加模型：从当前供应商继承服务商名称 / 地址 / 秘钥
+      const ref = currentProviderReference();
+      if (ref) {
+        if (providerInput) providerInput.value = ref.provider || "";
+        if (baseUrlInput) baseUrlInput.value = ref.baseURL || "";
+        if (apiKeyInput) apiKeyInput.value = ref.apiKey || "";
+        selectedProvider = inferProviderName(ref.provider, ref.baseURL, ref.model);
+      }
+      updateConfigTitle("新建模型");
+    } else {
+      // 新增供应商：全部留空，从零填写
+      updateConfigTitle("新增供应商");
+    }
     updateEditingBadge(null);
   }
 
-  syncModelPresetOptions(document.getElementById("modelConfigModel")?.value || "");
+  // 保持「模型名称」独立，仅同步 datalist 建议值
+  syncModelPresetOptions(document.getElementById("msTypeCombo")?.value || "");
   toggleBuiltInLock();
   updateModelEditState();
   updateDeleteButton();
@@ -378,6 +470,16 @@ export async function openModelSettingsDialog(skipReset = false) {
   renderModelConfigs();
   bindConfigIconInputs();
   updateConfigIcon();
+}
+
+/** 当前供应商的参考模型：选中供应商组内 激活模型 > 第一个 */
+function currentProviderReference() {
+  const models = getState("modelSettings")?.models || [];
+  const provider = resolveSelectedProvider();
+  if (!provider) return null;
+  const group = groupModelsByProvider(models).find((g) => g.name === provider);
+  if (!group || group.models.length === 0) return null;
+  return group.models.find((m) => m.active) || group.models[0];
 }
 
 export function closeModelSettingsDialog() {
@@ -389,10 +491,11 @@ export function closeModelSettingsDialog() {
 
 export function selectModelConfig(model) {
   if (!model) return;
+  selectedProvider = inferProviderName(model.provider, model.baseURL, model.model);
   setSelectedModelConfigId(model.id);
   setSelectedModelSnapshot(captureModelFormState());
 
-  const labelInput = document.getElementById("modelConfigLabel");
+  const labelInput = document.getElementById("msTypeCombo");
   const providerInput = document.getElementById("modelConfigProvider");
   const baseUrlInput = document.getElementById("modelConfigBaseUrl");
   const modelInput = document.getElementById("modelConfigModel");
@@ -410,7 +513,8 @@ export function selectModelConfig(model) {
   }
   updateConfigTitle(model.model || model.label || "未命名");
   updateEditingBadge(model);
-  syncModelPresetOptions(model.model || "");
+  // 仅按服务商同步 datalist 建议；「模型名称」由 labelInput 独立回填，不与模型 ID 联动
+  syncModelPresetOptions(model.label || "");
   markModelSnapshot();
   toggleBuiltInLock();
   openModelSettingsDialog(true);
@@ -537,13 +641,11 @@ export async function testModelConfig() {
 }
 
 function modelConfigPayload() {
-  const modelIdField = document.getElementById("modelConfigModel")?.value?.trim() || "";
-  const typeCombo = document.getElementById("msTypeCombo")?.value?.trim() || "";
   return {
-    label: document.getElementById("modelConfigLabel")?.value?.trim() || "",
+    label: document.getElementById("msTypeCombo")?.value?.trim() || "",
     provider: document.getElementById("modelConfigProvider")?.value?.trim() || "",
     baseURL: document.getElementById("modelConfigBaseUrl")?.value?.trim() || "",
-    model: modelIdField || typeCombo,
+    model: document.getElementById("modelConfigModel")?.value?.trim() || "",
     apiKey: document.getElementById("modelConfigApiKey")?.value || "",
   };
 }
@@ -568,24 +670,14 @@ export function updateActiveModelUI(activeModel) {
 // ─── 模块级事件绑定（仅在导入时执行一次） ────────────────
 
 function bindModelSettingsEvents() {
-  // 服务商变化 → 更新“模型类型”datalist
+  // 服务商变化 → 更新“模型名称”datalist
   const providerInput = document.getElementById("modelConfigProvider");
   if (providerInput) {
     providerInput.addEventListener("input", () => syncModelPresetOptions());
     providerInput.addEventListener("change", () => syncModelPresetOptions());
   }
 
-  // 模型类型（datalist）→ 实时同步到“模型 ID”
-  const typeCombo = document.getElementById("msTypeCombo");
-  const modelInput = document.getElementById("modelConfigModel");
-  if (typeCombo) {
-    typeCombo.addEventListener("input", () => {
-      if (modelInput && typeCombo.value.trim()) modelInput.value = typeCombo.value.trim();
-    });
-    typeCombo.addEventListener("change", () => {
-      if (modelInput && typeCombo.value.trim()) modelInput.value = typeCombo.value.trim();
-    });
-  }
+  // 模型名称与模型 ID 相互独立，不做自动同步
 
   // 设为使用中
   const activateBtn = document.getElementById("msActivate");
@@ -597,14 +689,99 @@ function bindModelSettingsEvents() {
     });
   }
 
-  // 列表底部“添加模型”
-  const addModelBtn = document.getElementById("msAddModel");
-  if (addModelBtn) {
-    addModelBtn.addEventListener("click", () => openModelSettingsDialog());
+  // MODEL 区 · 添加模型：打开弹窗，在 MODEL 板块下填写「模型名称 + 模型 ID」
+  const addModelInSection = document.getElementById("addModelInSection");
+  if (addModelInSection) {
+    addModelInSection.addEventListener("click", () => openModelSettingsDialog());
+  }
+
+  // 右侧顶部“模型标签”（chips）点击：选中模型
+  const chipBar = document.getElementById("modelChipBar");
+  if (chipBar) {
+    chipBar.addEventListener("click", (e) => {
+      const chip = e.target.closest(".ms-chip");
+      if (!chip) return;
+      const id = chip.dataset.id;
+      const models = getState("modelSettings")?.models || [];
+      const m = models.find((x) => x.id === id);
+      if (m) selectModelConfig(m);
+    });
   }
 }
 
 bindModelSettingsEvents();
+
+// ─── 朗读引擎（VOICE ENGINE） ──────────────────────────────
+
+const TTS_ENGINE_LABELS = { cosyvoice: "阿里云", minimax: "MiniMax", edge: "微软免费" };
+
+/** 拉取引擎列表与当前选择并渲染 */
+async function loadVoiceEngine() {
+  const wrap = document.getElementById("voiceEngineOptions");
+  if (!wrap) return;
+  try {
+    const response = await apiFetch("/settings/tts", { cache: "no-store" });
+    const data = await response.json();
+    renderVoiceEngineOptions(data.engines || [], data.engine);
+  } catch {
+    wrap.innerHTML = '<span class="ms-voice-unavail">引擎状态读取失败</span>';
+  }
+}
+
+function renderVoiceEngineOptions(engines, currentEngine) {
+  const wrap = document.getElementById("voiceEngineOptions");
+  if (!wrap) return;
+  wrap.innerHTML = engines.map((e) => {
+    const active = e.id === currentEngine;
+    const unavailable = !e.configured;
+    return `
+      <button type="button" role="radio" aria-checked="${active}"
+        class="ms-voice-item ${active ? "active" : ""} ${unavailable ? "unconfigured" : ""}"
+        data-engine="${e.id}">
+        <span class="ms-voice-radio" aria-hidden="true"></span>
+        <span class="ms-voice-copy">
+          <span class="ms-voice-name">${esc(e.label)}${active ? '<em class="ms-voice-tag">使用中</em>' : ""}</span>
+          <span class="ms-voice-desc">${unavailable ? "未配置 API Key，选择后朗读会报错" : esc(e.desc)}</span>
+        </span>
+      </button>`;
+  }).join("");
+}
+
+async function onVoiceEngineClick(e) {
+  const btn = e.target.closest(".ms-voice-item");
+  if (!btn || btn.classList.contains("active")) return;
+  const engine = btn.dataset.engine;
+  try {
+    const response = await apiFetch("/settings/tts", {
+      method: "PUT",
+      body: JSON.stringify({ engine }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      showToast(data.error || "切换朗读引擎失败");
+      return;
+    }
+    renderVoiceEngineOptions(data.engines || [], data.engine);
+    showToast(`朗读引擎已切换：${TTS_ENGINE_LABELS[engine] || engine}`);
+  } catch (err) {
+    showToast(err?.message ? `切换失败：${err.message}` : "切换朗读引擎失败");
+  }
+}
+
+/** 打开弹窗时刷新引擎状态 */
+function hookVoiceEngineLoad() {
+  const dialog = document.getElementById("modelSettingsDialog");
+  if (!dialog || dialog.dataset.voiceHooked === "1") return;
+  dialog.dataset.voiceHooked = "1";
+  const observer = new MutationObserver(() => {
+    if (!dialog.hidden) loadVoiceEngine();
+  });
+  observer.observe(dialog, { attributes: true, attributeFilter: ["hidden"] });
+  const options = document.getElementById("voiceEngineOptions");
+  if (options) options.addEventListener("click", onVoiceEngineClick);
+}
+
+hookVoiceEngineLoad();
 
 // ─── 模型图标 · 点击查看大图 ────────────────────────────────
 let _iconPreviewEl = null;

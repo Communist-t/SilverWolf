@@ -110,6 +110,9 @@
                 <button id="renameSession" type="button">重命名</button>
                 <button id="clearChat" type="button">清空</button>
                 <button id="retry" type="button" title="再次发送上一条消息" disabled>再次发送</button>
+                <button id="voiceToggle" type="button" title="总开关：开启后银狼的每条回复都会自动朗读" aria-pressed="false">🔊 自动朗读</button>
+                <button id="voiceInputBtn" type="button" title="语音输入（说给银狼听）" disabled>🎤 语音</button>
+                <button id="remindersBtn" type="button" title="主动提醒与通知">🔔 提醒</button>
               </div>
               <div class="composer-actions">
                 <button id="stop" type="button" title="停止生成" disabled>停止</button>
@@ -161,7 +164,7 @@
     <dialog id="actionDialog" class="auth-dialog" aria-labelledby="actionTitle">
       <form id="actionForm" class="auth-form" method="dialog">
         <div class="dialog-heading">
-          <span id="actionIcon" class="dialog-icon" aria-hidden="true">?</span>
+          <span id="actionIcon" class="dialog-icon" aria-hidden="true"><img class="dialog-avatar" src="/assets/silver-wolf-avatar.png" alt="" decoding="async" /></span>
           <div class="dialog-copy">
             <h2 id="actionTitle">确认操作</h2>
             <p id="actionMessage"></p>
@@ -263,19 +266,19 @@
         <!-- Body: 左右双栏 -->
         <div class="ms-body">
           <!-- Left: 模型列表 -->
-          <aside class="ms-list" aria-label="模型列表">
+          <aside class="ms-list" aria-label="供应商列表">
             <div class="ms-list-head">
-              <span class="ms-label">MODELS</span>
-              <button id="newModelConfig" class="ms-text-btn" type="button"><i class="ph ph-plus" aria-hidden="true"></i> 新建模型</button>
+              <span class="ms-label">PROVIDERS</span>
+              <button id="newProviderConfig" class="ms-text-btn" type="button"><i class="ph ph-plus" aria-hidden="true"></i> 新增供应商</button>
             </div>
             <div id="modelConfigList" class="ms-items"></div>
-            <button id="msAddModel" class="ms-add-btn" type="button"><i class="ph ph-plus" aria-hidden="true"></i> 添加模型</button>
           </aside>
 
           <!-- Right: 模型配置 -->
           <section class="ms-config" aria-label="模型配置">
             <form id="modelConfigForm" class="ms-form" autocomplete="off">
               <div class="ms-config-scroll">
+              <div id="modelChipBar" class="ms-chip-bar" aria-label="模型列表" hidden></div>
               <div class="ms-config-head">
                 <div>
                   <div class="ms-label">MODEL CONFIGURATION</div>
@@ -289,16 +292,12 @@
                 <button id="useCompatibleTemplate" class="ms-ghost-btn" type="button"><i class="ph ph-sliders-horizontal" aria-hidden="true"></i> General Template</button>
               </div>
 
-              <!-- GENERAL -->
+              <!-- PROVIDER：供应商信息（服务商名称 / 地址 / 秘钥） -->
               <div class="ms-section">
-                <div class="ms-section-title">GENERAL</div>
+                <div class="ms-section-title">PROVIDER</div>
                 <div class="ms-row">
                   <div class="ms-field">
-                    <label for="modelConfigLabel">配置名称</label>
-                    <input id="modelConfigLabel" name="label" type="text" maxlength="80" placeholder="自定义模型" required spellcheck="false" />
-                  </div>
-                  <div class="ms-field">
-                    <label for="modelConfigProvider">服务商</label>
+                    <label for="modelConfigProvider">服务商名称</label>
                     <div class="ms-combo">
                       <input id="modelConfigProvider" name="provider" type="text" list="msProviderOptions" maxlength="40" placeholder="DeepSeek / Ollama / 自定义" autocomplete="off" spellcheck="false" />
                       <datalist id="msProviderOptions">
@@ -311,29 +310,31 @@
                     </div>
                   </div>
                 </div>
-              </div>
-
-              <div class="ms-divider"></div>
-
-              <!-- ENDPOINT -->
-              <div class="ms-section">
-                <div class="ms-section-title">ENDPOINT</div>
                 <div class="ms-field">
-                  <label for="modelConfigBaseUrl">Base URL</label>
+                  <label for="modelConfigBaseUrl">Base URL（地址）</label>
                   <input id="modelConfigBaseUrl" name="baseURL" type="url" class="ms-mono" placeholder="https://api.deepseek.com/v1" required spellcheck="false" />
+                </div>
+                <div class="ms-field">
+                  <label for="modelConfigApiKey">API Key</label>
+                  <div class="ms-input-group">
+                    <input id="modelConfigApiKey" name="apiKey" type="password" class="ms-mono" autocomplete="new-password" placeholder="sk-... 留空保持不变" spellcheck="false" />
+                    <button id="toggleApiKeyVisibility" class="ms-input-btn" type="button" title="显示/隐藏密钥" aria-label="显示或隐藏密钥"><i class="ph ph-eye" aria-hidden="true"></i></button>
+                  </div>
+                  <div class="ms-status" id="modelTestStatus"><i class="ph ph-check-circle" aria-hidden="true"></i><span>Configuration valid</span></div>
+                  <p id="modelSettingsFeedback" class="ms-feedback" aria-live="polite" hidden></p>
                 </div>
               </div>
 
               <div class="ms-divider"></div>
 
-              <!-- MODEL -->
+              <!-- MODEL：模型（模型名称 / 模型 ID） -->
               <div class="ms-section">
                 <div class="ms-section-title">MODEL</div>
                 <div class="ms-row">
                   <div class="ms-field">
-                    <label for="msTypeCombo">模型类型</label>
+                    <label for="msTypeCombo">模型名称</label>
                     <div class="ms-combo">
-                      <input id="msTypeCombo" type="text" list="msTypeOptions" class="ms-mono" placeholder="deepseek-v4-flash / 自定义" autocomplete="off" spellcheck="false" />
+                      <input id="msTypeCombo" type="text" list="msTypeOptions" class="ms-mono" maxlength="80" placeholder="自定义模型名称" required spellcheck="false" />
                       <datalist id="msTypeOptions"></datalist>
                       <span class="ms-chev"><i class="ph ph-caret-down" aria-hidden="true"></i></span>
                     </div>
@@ -343,21 +344,8 @@
                     <input id="modelConfigModel" name="model" type="text" class="ms-mono" maxlength="120" placeholder="deepseek-v4-flash" required spellcheck="false" />
                   </div>
                 </div>
-              </div>
-
-              <div class="ms-divider"></div>
-
-              <!-- AUTHENTICATION -->
-              <div class="ms-section">
-                <div class="ms-section-title">AUTHENTICATION</div>
-                <div class="ms-field">
-                  <label for="modelConfigApiKey">API Key</label>
-                  <div class="ms-input-group">
-                    <input id="modelConfigApiKey" name="apiKey" type="password" class="ms-mono" autocomplete="new-password" placeholder="sk-... 留空保持不变" spellcheck="false" />
-                    <button id="toggleApiKeyVisibility" class="ms-input-btn" type="button" title="显示/隐藏密钥" aria-label="显示或隐藏密钥"><i class="ph ph-eye" aria-hidden="true"></i></button>
-                  </div>
-                  <div class="ms-status" id="modelTestStatus"><i class="ph ph-check-circle" aria-hidden="true"></i><span>Configuration valid</span></div>
-                  <p id="modelSettingsFeedback" class="ms-feedback" aria-live="polite" hidden></p>
+                <div class="ms-section-add">
+                  <button id="addModelInSection" class="ms-text-btn" type="button"><i class="ph ph-plus" aria-hidden="true"></i> 添加模型</button>
                 </div>
               </div>
 
@@ -374,6 +362,15 @@
               </div>
             </form>
           </section>
+        </div>
+
+        <!-- Voice: 朗读引擎选择（同级选项，不自动降级） -->
+        <div class="ms-voice" id="voiceEngineSection">
+          <div class="ms-voice-head">
+            <span class="ms-label">VOICE ENGINE</span>
+            <span class="ms-voice-hint">朗读引擎同级可选，失败不自动降级</span>
+          </div>
+          <div id="voiceEngineOptions" class="ms-voice-options" role="radiogroup" aria-label="朗读引擎"></div>
         </div>
       </div>
     </section>
@@ -456,6 +453,37 @@
         <div class="auth-switch">
           <span id="authModeText">还没有账号？</span>
           <button id="authToggleMode" type="button" class="auth-toggle-link">去注册</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="reminderDialog" class="auth-dialog reminder-dialog" aria-labelledby="reminderTitle">
+      <form id="reminderForm" class="auth-form" method="dialog">
+        <div class="dialog-heading">
+          <span class="dialog-icon" aria-hidden="true">🔔</span>
+          <div class="dialog-copy">
+            <h2 id="reminderTitle">主动提醒</h2>
+            <p>让银狼按时提醒你（需要打开系统通知权限）</p>
+          </div>
+        </div>
+        <div class="reminder-list" id="reminderList" role="list"></div>
+        <hr />
+        <div class="reminder-create">
+          <input id="reminderTitleInput" type="text" maxlength="80" placeholder="提醒标题（如：喝水）" aria-label="提醒标题" />
+          <textarea id="reminderMessageInput" rows="2" maxlength="500" placeholder="提醒内容（银狼会这样说）" aria-label="提醒内容"></textarea>
+          <div class="reminder-row">
+            <input id="reminderAtInput" type="datetime-local" aria-label="提醒时间" />
+            <select id="reminderRepeatInput" aria-label="重复方式">
+              <option value="none">仅一次</option>
+              <option value="daily">每天</option>
+              <option value="weekly">每周</option>
+            </select>
+          </div>
+          <div class="dialog-actions">
+            <button id="reminderClose" class="secondary" type="button">关闭</button>
+            <button id="reminderCreate" type="button">添加提醒</button>
+          </div>
+          <p id="reminderError" class="auth-error" role="alert" hidden></p>
         </div>
       </form>
     </dialog>

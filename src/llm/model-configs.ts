@@ -130,7 +130,7 @@ function validateHttpUrl(value: string): boolean {
 
 export function validateLlmModelInput(input: UpsertLlmModelInput): string[] {
   const errors: string[] = [];
-  if (!normalizeText(input.label, 80)) errors.push("配置名称不能为空");
+  if (!normalizeText(input.label, 80)) errors.push("模型名称不能为空");
   if (!normalizeText(input.model, 120)) errors.push("模型 ID 不能为空");
   const baseURL = input.baseURL.trim();
   if (!baseURL || !validateHttpUrl(baseURL)) {

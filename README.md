@@ -9,8 +9,14 @@
 ### 🤖 AI 对话
 
 - 流式 SSE 实时输出，打字机效果
+- 等待首个 token 时显示三点跳动 + 实时状态文案 + 计时，长任务不再像卡死；输出中显示闪烁光标
 - 基于银狼人设的系统提示词（傲娇、骇客、游戏感）
 - 多轮对话上下文连贯，支持打断与重试
+- 任务状态跨轮保持：追问「画个重点」「进行的怎么样了」时继续真正调用文件工具，不允许只承诺不执行或编造进度
+- 长任务后台执行：最多 40 轮 / 200 次总工具调用 / 200 次文件操作 / 25 分钟硬超时，关掉页面也继续跑
+- 运行结果结构化：`done` 仅表示全部完成；预算耗尽为 `partial`，工具未执行或关键失败为 `blocked`，回复中同步标明未完成项
+- 断线重连与续跑：刷新后自动挂回事件流并显示「第 N/40 轮 · 工具 X 次 · 已用 mm:ss」；服务重启中断的任务可一键「继续这个任务」
+- 任务可随时取消（停止按钮同时通知服务端），同一会话同时只跑一个长任务
 
 ### 🔍 联网检索
 
@@ -35,6 +41,22 @@
 - **Mermaid**：思维导图生成
 - **Obsidian**：笔记库管理
 - **朋友圈分析**：图文内容智能解析
+
+### 📂 本地文件读取
+
+- 三个只读工具：`list_dir`（浏览目录）、`read_file`（按行分页读取）、`search_files`（正则检索内容）
+- 白名单根目录 `LOCAL_FS_ROOTS`，目录外一律拒绝；`realpath` 规范化后校验，防 `..` 与符号链接逃逸
+- 默认拦截 `.env`、密钥、`.git`、`.ssh`、`node_modules` 等受保护内容，拒绝 UNC 与设备路径
+- 单文件默认 256 KB 上限，二进制文件拒绝；UTF-8 / GBK 自动识别；同区间重复读取返回「文件未变化」
+- 每轮对话最多 20 次调用，防止模型在同一文件上空转
+
+> 读取到的文件内容会随对话发送给模型服务商，请只把必要的目录加入白名单。
+
+### 📦 生成文件安全
+
+- 写入仅限 `data/generated` 与 `GENERATED_FS_ROOTS` 白名单，解析符号链接后再次校验，目录外写入会被拒绝
+- 所有 Markdown / DOCX / PPTX / PDF 先写临时文件并校验，再原子发布；同名文件自动使用 `name-1.ext` 等新版本，不覆盖旧文件
+- 只有 `data/generated` 根目录下的直接产物提供 `/files/:name` 下载链接，其他白名单产物返回真实本机路径
 
 ### 🔄 多模型切换
 
@@ -253,8 +275,39 @@ SilverWolf/
 | `SMTP_HOST` | SMTP 服务器 | — |
 | `WEB_SEARCH_PROVIDER` | 搜索引擎 | `auto` |
 | `LLM_PROXY_URL` | 模型访问代理（可选） | — |
+| `LOCAL_FS_ENABLED` | 是否启用本地文件读取 | `true` |
+| `LOCAL_FS_ROOTS` | 允许读取的根目录（`;` 或 `,` 分隔） | 仅项目目录 |
+| `LOCAL_FS_MAX_READ_BYTES` | 单文件读取上限（字节） | `262144` |
+| `LOCAL_FS_MAX_CALLS_PER_REQUEST` | 每轮对话本地文件调用上限 | `20` |
+| `GENERATED_FS_ROOTS` | 额外生成文件写入白名单（`;` 或 `,` 分隔） | 仅 `data/generated` |
+| `LONG_TASK_MAX_TOTAL_TOOL_CALLS` | 长任务全部工具的总调用上限 | `200` |
+| `OUTBOUND_TLS_ECDH_CURVE` | 出站 HTTPS 的 TLS 曲线；设为 `auto` 恢复 Node 默认 | `X25519:P-256` |
+| `LOG_FILE_ENABLED` | 是否把日志写入文件（`false` 只输出控制台） | `true` |
+| `LOG_DIR` | 日志目录，相对路径基于进程工作目录 | `logs` |
+| `LOG_MAX_FILE_BYTES` | 单文件上限，超限自动轮转 | `20971520` |
+| `LOG_RETENTION_DAYS` | 日志保留天数，`0` 表示不清理 | `14` |
 
 > 大模型 API Key、baseURL、模型名统一存储在数据库 `llm_model_configs` 表中（接口：`/settings/models`），不再通过环境变量配置。
+
+### 运行日志
+
+服务默认同时输出控制台和文件日志，目录为 `logs/`：
+
+| 文件 | 内容 |
+| --- | --- |
+| `app-YYYY-MM-DD.log` | 人类可读运行日志（启动配置、LLM 调用异常、HTTP 失败、任务终态等），受 `LOG_LEVEL` 控制 |
+| `audit-YYYY-MM-DD.jsonl` | 结构化动作审计，每条动作一行 JSON，**不受 `LOG_LEVEL` 影响** |
+
+审计覆盖的动作：`app.startup` / `app.shutdown`、`tool.start|success|failure`（技能调用及耗时、结果长度）、`http.request|response|failure|retry`（method/host/path、状态码、耗时、错误码，不记录查询串）、`chat.completed|blocked`（会话、运行结果、工具次数）、`task.finished`、`artifact.published`、`outbox.delivered|failed`、`process.uncaughtException|unhandledRejection|exit`。
+
+常用排查命令（PowerShell）：
+
+```powershell
+Get-Content logs\audit-*.jsonl -Tail 50
+Select-String -Path logs\app-*.log -Pattern "ERROR|WARN"
+```
+
+日志按 `LOG_MAX_FILE_BYTES` 轮转（`app-日期.1.log` 依次递增），按 `LOG_RETENTION_DAYS` 清理；密钥、token、密码、手机号、邮箱等字段在落盘前统一替换为 `[REDACTED]`。
 
 ---
 

@@ -3,30 +3,38 @@
  * 初始化 Store、Router、事件总线，绑定所有模块
  */
 
-import { initializeStore, getState, setState, persistSessionId, persistTheme, setShowProcess, setAllSelected } from "./core/store.js";
-import { initRouter, getCurrentView } from "./core/router.js";
-import { on, emit, EventNames } from "./core/events.js";
+import { initializeStore, getState, setState, persistSessionId, setShowProcess, setAllSelected } from "./core/store.js";
+import { initRouter } from "./core/router.js";
+import { on, EventNames } from "./core/events.js";
 import { apiFetch } from "./core/api-client.js";
 import {
-  renderSessions, initializeSessions, createSession, switchSession,
-  renameCurrentSession, deleteSession, deleteSelected, exportCurrentChat,
-  refreshSessions, updateBatchControls, updateContextUsage,
-  openExportMenu, closeExportMenu,
+  renderSessions, initializeSessions, createSession,
+  renameCurrentSession, deleteSelected, updateContextUsage,
+  openExportMenu,
 } from "./modules/session-manager.js";
-import { sendMessage, retryLastMessage } from "./modules/chat-stream.js";
-import { appendMessage, renderEmptyChat, appendProcess, appendSource } from "./modules/chat-ui.js";
+import { sendMessage, attachRunningTask, cancelActiveTask } from "./modules/chat-stream.js";
+import { appendMessage, renderEmptyChat, appendProcess } from "./modules/chat-ui.js";
 import {
-  checkUserAuth, updateUserInfoUI, initTheme, applyTheme, logout, handleAuthSubmit,
+  checkUserAuth, initTheme, applyTheme, logout, handleAuthSubmit,
   sendVerificationCode, updateProfile,
 } from "./modules/auth.js";
 import {
-  loadModelSettings, renderModelConfigs, openModelSettingsDialog,
+  loadModelSettings, openModelSettingsDialog, startNewProvider,
   closeModelSettingsDialog, saveModelConfig, testModelConfig,
   updateModelEditState, updateActiveModelUI, deleteModelConfig,
 } from "./modules/model-settings.js";
 import { openWorkspacePanel, closeWorkspacePanelDialog, loadMemoryLibrary, loadSkillsLibrary } from "./modules/workspace.js";
 import { initFileUpload } from "./modules/file-upload.js";
 import { bindDialogElements, showToast, showActionError, showInitializationError } from "./ui/dialogs.js";
+import {
+  isVoiceEnabled, setVoiceEnabled, isVoiceInputEnabled,
+  speechRecognitionSupported, startVoiceInput, isRecognizing, speak, stopSpeaking,
+} from "./modules/voice.js";
+import {
+  requestNotificationPermission, connectEventStream, disconnectEventStream,
+  fetchReminders, createReminder, deleteReminder, isNotificationEnabled,
+} from "./modules/notify.js";
+import { chatEmotionOnComplete } from "./modules/live2d-emotion.js";
 
 // ─── 导航切换 ────────────────────────────────────────────
 
@@ -142,7 +150,10 @@ async function initializeApp() {
     // 11. 初始化文件上传
     initFileUpload();
 
-    // 12. 绑定全局事件
+    // 12. 感知层初始化：语音开关状态、语音输入支持、通知权限、事件流
+    initPerceptionLayer();
+
+    // 13. 绑定全局事件
     bindGlobalEvents();
 
     console.log("main: 应用初始化完成");
@@ -150,6 +161,101 @@ async function initializeApp() {
     showInitializationError(e);
     console.error("main: 初始化失败", e);
   }
+}
+
+// ─── 感知层（语音 / 通知 / 事件流）─────────────────────────
+
+function initPerceptionLayer() {
+  // 朗读开关初始状态
+  const voiceToggle = document.getElementById("voiceToggle");
+  if (voiceToggle) {
+    voiceToggle.setAttribute("aria-pressed", String(isVoiceEnabled()));
+    voiceToggle.classList.toggle("active", isVoiceEnabled());
+  }
+
+  // 语音输入：支持则启用按钮，不支持则禁用并提示
+  const voiceInputBtn = document.getElementById("voiceInputBtn");
+  if (voiceInputBtn) {
+    if (speechRecognitionSupported()) {
+      voiceInputBtn.disabled = false;
+      voiceInputBtn.title = "语音输入（说给银狼听）";
+    } else {
+      voiceInputBtn.disabled = true;
+      voiceInputBtn.title = "当前浏览器不支持语音输入（请用 Chrome/Edge）";
+    }
+  }
+
+  // 连接 SSE 事件流（提醒/问候推送）
+  connectEventStream().catch(() => {});
+
+  // 若用户之前开启过通知，静默恢复权限状态并连接；否则由用户手动点击"提醒"触发授权
+  if (isNotificationEnabled()) {
+    requestNotificationPermission().catch(() => {});
+  }
+}
+
+// ─── 提醒面板 ─────────────────────────────────────────────
+
+async function renderReminderList() {
+  const list = document.getElementById("reminderList");
+  if (!list) return;
+  let reminders = [];
+  try {
+    reminders = await fetchReminders();
+  } catch (e) {
+    list.innerHTML = `<div class="reminder-empty">加载失败：${e.message}</div>`;
+    return;
+  }
+  if (reminders.length === 0) {
+    list.innerHTML = `<div class="reminder-empty">还没有提醒。添加一个，让银狼按时叫你。</div>`;
+    return;
+  }
+  list.innerHTML = "";
+  for (const r of reminders) {
+    const item = document.createElement("div");
+    item.className = "reminder-item";
+    item.dataset.status = r.status;
+    const when = new Date(r.remindAt).toLocaleString("zh-CN");
+    const repeatLabel = r.repeat === "daily" ? " · 每天" : r.repeat === "weekly" ? " · 每周" : "";
+    item.innerHTML = `
+      <div class="reminder-item-body">
+        <div class="reminder-item-title">${escapeHtml(r.title)}</div>
+        <div class="reminder-item-msg">${escapeHtml(r.message)}</div>
+        <div class="reminder-item-meta">${when}${repeatLabel} · ${r.status === "fired" ? "已触发" : r.status === "cancelled" ? "已取消" : "待触发"}</div>
+      </div>
+      <button type="button" class="reminder-del-btn" data-id="${escapeHtml(r.id)}">删除</button>`;
+    item.querySelector(".reminder-del-btn").addEventListener("click", async (e) => {
+      const id = e.currentTarget.dataset.id;
+      try {
+        await deleteReminder(id);
+        showToast("提醒已删除");
+        await renderReminderList();
+      } catch (err) {
+        showActionError(err);
+      }
+    });
+    list.appendChild(item);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+async function openReminderPanel() {
+  const dialog = document.getElementById("reminderDialog");
+  if (!dialog) return;
+  // 先请求通知权限（若未授权）
+  const granted = await requestNotificationPermission();
+  if (!granted) {
+    showToast("未获得通知权限，提醒仍会记录，但不会弹窗");
+  }
+  const errorEl = document.getElementById("reminderError");
+  if (errorEl) errorEl.hidden = true;
+  dialog.showModal();
+  await renderReminderList();
 }
 
 // ─── 全局事件绑定 ────────────────────────────────────────
@@ -189,6 +295,8 @@ function bindGlobalEvents() {
 
   if (stopButton) {
     stopButton.addEventListener("click", () => {
+      // 有长任务在跑就通知服务端取消；同时断开本地 SSE
+      void cancelActiveTask();
       const { controller } = getState("activeRequest") || {};
       controller?.abort();
     });
@@ -456,11 +564,11 @@ function bindGlobalEvents() {
     });
   }
 
-  // 新建模型按钮
-  const newModelConfig = document.getElementById("newModelConfig");
-  if (newModelConfig) {
-    newModelConfig.addEventListener("click", () => {
-      openModelSettingsDialog();
+  // 新增供应商按钮：从零填写服务商名称 / 地址 / 秘钥 + 首个模型
+  const newProviderConfig = document.getElementById("newProviderConfig");
+  if (newProviderConfig) {
+    newProviderConfig.addEventListener("click", () => {
+      startNewProvider();
     });
   }
 
@@ -545,7 +653,7 @@ function bindGlobalEvents() {
       if (DEPRECATED_IDS.has(template.model)) {
         template = { ...template, label: "DeepSeek V4 Flash", model: "deepseek-v4-flash" };
       }
-      const labelInput = document.getElementById("modelConfigLabel");
+      const labelInput = document.getElementById("msTypeCombo");
       const providerInput = document.getElementById("modelConfigProvider");
       const baseUrlInput = document.getElementById("modelConfigBaseUrl");
       const modelInput = document.getElementById("modelConfigModel");
@@ -558,7 +666,7 @@ function bindGlobalEvents() {
 
   // 模型表单变更检测
   const modelInputs = [
-    "modelConfigLabel", "modelConfigProvider", "modelConfigBaseUrl",
+    "msTypeCombo", "modelConfigProvider", "modelConfigBaseUrl",
     "modelConfigModel", "modelConfigApiKey",
   ];
   for (const id of modelInputs) {
@@ -589,6 +697,106 @@ function bindGlobalEvents() {
     });
   }
 
+  // 语音朗读总开关：开启后银狼每次输出完成自动朗读
+  const voiceToggle = document.getElementById("voiceToggle");
+  if (voiceToggle) {
+    voiceToggle.addEventListener("click", () => {
+      const next = !isVoiceEnabled();
+      setVoiceEnabled(next);
+      voiceToggle.setAttribute("aria-pressed", String(next));
+      voiceToggle.classList.toggle("active", next);
+
+      if (!next) {
+        stopSpeaking();
+        showToast("已关闭自动朗读");
+        return;
+      }
+
+      showToast("已开启自动朗读（银狼的回复会自动读出来）");
+      // 立刻读一遍最近一条回复，让开关当场有声音反馈
+      const lastReply = [...document.querySelectorAll("#chat .message.assistant .message-content")]
+        .map((el) => el.textContent?.trim() || "")
+        .filter(Boolean)
+        .pop();
+      if (lastReply) void speak(lastReply, { force: true });
+      else showToast("还没有可以朗读的回复，先让银狼说一句吧");
+    });
+  }
+
+  // 语音输入
+  const voiceInputBtn = document.getElementById("voiceInputBtn");
+  if (voiceInputBtn) {
+    voiceInputBtn.addEventListener("click", async () => {
+      if (!isVoiceInputEnabled() || isRecognizing()) {
+        try { startVoiceInput(); } catch {}
+        return;
+      }
+      voiceInputBtn.classList.add("recording");
+      voiceInputBtn.textContent = "🎤 聆听中…";
+      const text = await startVoiceInput();
+      voiceInputBtn.classList.remove("recording");
+      voiceInputBtn.textContent = "🎤 语音";
+      if (text) {
+        const input = document.getElementById("input");
+        if (input) {
+          input.value = text;
+          input.focus();
+        }
+      } else {
+        showToast("没听清，再试一次？");
+      }
+    });
+  }
+
+  // 提醒面板
+  const remindersBtn = document.getElementById("remindersBtn");
+  if (remindersBtn) {
+    remindersBtn.addEventListener("click", openReminderPanel);
+  }
+  const reminderClose = document.getElementById("reminderClose");
+  if (reminderClose) {
+    reminderClose.addEventListener("click", () => {
+      const dialog = document.getElementById("reminderDialog");
+      if (dialog) dialog.close();
+    });
+  }
+  const reminderCreate = document.getElementById("reminderCreate");
+  if (reminderCreate) {
+    reminderCreate.addEventListener("click", async () => {
+      const title = document.getElementById("reminderTitleInput")?.value?.trim();
+      const message = document.getElementById("reminderMessageInput")?.value?.trim();
+      const atRaw = document.getElementById("reminderAtInput")?.value;
+      const repeat = document.getElementById("reminderRepeatInput")?.value || "none";
+      const errorEl = document.getElementById("reminderError");
+
+      if (!title || !message || !atRaw) {
+        if (errorEl) { errorEl.textContent = "请填写标题、内容和提醒时间"; errorEl.hidden = false; }
+        return;
+      }
+      const remindAt = new Date(atRaw).toISOString();
+      if (Number.isNaN(Date.parse(remindAt))) {
+        if (errorEl) { errorEl.textContent = "提醒时间无效"; errorEl.hidden = false; }
+        return;
+      }
+      try {
+        await createReminder({ title, message, remindAt, repeat });
+        showToast("提醒已设置，到点银狼会叫你");
+        if (errorEl) errorEl.hidden = true;
+        document.getElementById("reminderTitleInput").value = "";
+        document.getElementById("reminderMessageInput").value = "";
+        document.getElementById("reminderAtInput").value = "";
+        await renderReminderList();
+      } catch (err) {
+        if (errorEl) { errorEl.textContent = err.message; errorEl.hidden = false; }
+      }
+    });
+  }
+
+  // 登出时断开事件流
+  on(EventNames.AUTH_LOGOUT, () => {
+    disconnectEventStream();
+  });
+
   // 窗口 resize 时刷新会话列表
   window.addEventListener("resize", () => {
     renderSessions();
@@ -605,20 +813,27 @@ function bindEventListeners() {
     chat.innerHTML = "";
     if (!messages || messages.length === 0) {
       renderEmptyChat();
-      updateContextUsage();
-      return;
-    }
-    for (const msg of messages) {
-      const el = appendMessage(msg.role || "user", msg.content || "");
-      el?.render(msg.content || "");
-      // 历史消息若带持久化的"查看过程"日志，回放渲染
-      if (msg.role === "assistant" && Array.isArray(msg.process) && msg.process.length > 0 && el?.processEl) {
-        for (const p of msg.process) {
-          appendProcess(el.processEl, p.content || "", p.name || "step");
+    } else {
+      for (const msg of messages) {
+        const el = appendMessage(msg.role || "user", msg.content || "");
+        el?.render(msg.content || "");
+        // 历史消息若带持久化的"查看过程"日志，回放渲染
+        if (msg.role === "assistant" && Array.isArray(msg.process) && msg.process.length > 0 && el?.processEl) {
+          for (const p of msg.process) {
+            // 产物入口已内联在正文，历史里不再重复画卡片
+            if (p.name === "artifact") continue;
+            appendProcess(el.processEl, p.content || "", p.name || "step");
+          }
         }
       }
     }
     updateContextUsage();
+
+    // 有长任务正在后台跑：挂回事件流，继续显示进度（空会话也可能有待续跑的任务）
+    const activeSession = getState("sessionId");
+    if (activeSession) {
+      void attachRunningTask(activeSession);
+    }
   });
 
   // 会话切换 → 更新标题
@@ -632,8 +847,13 @@ function bindEventListeners() {
   });
 
   // 一条消息流式生成完成 → 刷新消息用量
-  on(EventNames.MESSAGE_STREAM_COMPLETE, () => {
+  on(EventNames.MESSAGE_STREAM_COMPLETE, (payload) => {
     updateContextUsage();
+    // 感知层：自动朗读回复 + Live2D 情绪表情联动
+    if (payload && typeof payload.text === "string" && payload.text.trim()) {
+      void speakReply(payload);
+      chatEmotionOnComplete(payload.text);
+    }
   });
 
   // 发送消息时立即刷新用量（包含刚发出的用户消息）
@@ -646,6 +866,24 @@ function bindEventListeners() {
     const importModel = model || {};
     updateActiveModelUI(importModel);
   });
+}
+
+/**
+ * 自动朗读一条回复：按段落顺序逐段播放（命中的预生成缓存直接出声），
+ * 段落之间有天然停顿，比一口气念完整篇自然得多。
+ */
+async function speakReply(payload) {
+  const segments = Array.isArray(payload?.segments)
+    ? payload.segments.filter((s) => s && typeof s.text === "string" && s.text.trim())
+    : [];
+  if (segments.length === 0) {
+    await speak(payload?.text ?? "");
+    return;
+  }
+  for (const seg of segments) {
+    const ok = await speak(seg.text); // 未开总开关时内部直接返回 false
+    if (!ok) return;
+  }
 }
 
 // ─── 启动 ────────────────────────────────────────────────

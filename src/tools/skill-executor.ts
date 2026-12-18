@@ -7,13 +7,17 @@
  * 有确定性执行器的技能，避免定义了却执行失败。
  */
 
-import { isAbsolute, join, basename } from "node:path";
-import { mkdirSync, writeFileSync, existsSync } from "node:fs";
+import { basename } from "node:path";
+import { writeFileSync } from "node:fs";
 import type { ChatCompletionTool } from "openai/resources/chat/completions";
 import { searchWeather } from "./weather-skill.js";
 import { searchWeb } from "./web-search.js";
 import { searchTechnologyNews } from "./skill-manager.js";
 import { generateDocument } from "./document-generator.js";
+import { buildLocalFsTools, executeLocalFsTool, LOCAL_FS_TOOL_NAMES } from "./local-fs/index.js";
+import type { LocalFsRequestBudget } from "./local-fs/index.js";
+import { isDownloadableGeneratedFile, produceGeneratedFile } from "./generated-file-store.js";
+import { logger } from "../logger.js";
 
 // ── 工具定义（OpenAI function calling schema）───────────────
 
@@ -24,54 +28,25 @@ export interface ExecutableSkill {
   execute: (args: Record<string, unknown>, signal?: AbortSignal) => Promise<string>;
 }
 
-/** 默认写文件目录：项目数据区（data/generated/），服务进程可写且可在 Web 端下载 */
-function defaultOutputDir(): string {
-  try {
-    const generated = join(process.cwd(), "data", "generated");
-    mkdirSync(generated, { recursive: true });
-    return generated;
-  } catch {
-    return process.cwd();
-  }
-}
-
-/**
- * 生成给模型的文件结果描述。
- * 提供绝对路径与相对下载链接（前端基于同一 origin 可直接下载 /files/<name>）。
- */
+/** 生成给模型的文件结果描述；目录外白名单产物不伪造 Web 下载链接。 */
 function describeGeneratedFile(outputPath: string, size: number): string {
-  const name = basename(outputPath);
-  return `已写入文件成功。\n文件路径：${outputPath}\n下载链接：/files/${encodeURIComponent(name)}\n文件大小：${size} 字节。`;
-}
-
-/** 路径安全校验：拒绝路径穿越和空文件名 */
-function safeResolveOutput(directory: string | undefined, filename: string): string {
-  const rawName = String(filename || "").trim();
-  if (!rawName) throw new Error("文件名不能为空");
-  const base = basename(rawName);
-  if (base !== rawName || base === "." || base === "..") {
-    throw new Error("文件名不能包含目录分隔符，请只传文件名（如 hello.md）");
+  const lines = [`已写入文件成功。`, `文件路径：${outputPath}`];
+  if (isDownloadableGeneratedFile(outputPath)) {
+    const name = basename(outputPath);
+    lines.push(`下载链接：[${name}](/files/${encodeURIComponent(name)})`);
   }
-  const baseDir = directory && String(directory).trim()
-    ? String(directory).trim()
-    : defaultOutputDir();
-  const parts = baseDir.split(/[\\/]/).filter((p) => p && p !== ".");
-  if (parts.some((p) => p === "..")) {
-    throw new Error("目录不能包含 '..' 路径穿越");
-  }
-  const finalDir = isAbsolute(baseDir) ? baseDir : join(defaultOutputDir(), baseDir);
-  mkdirSync(finalDir, { recursive: true });
-  return join(finalDir, base);
+  lines.push(`文件大小：${size} 字节。`);
+  return lines.join("\n");
 }
 
 async function runWriteMarkdown(args: Record<string, unknown>): Promise<string> {
   const filename = String(args.filename ?? "").trim();
   const content = String(args.content ?? "");
   const directory = args.directory ? String(args.directory).trim() : undefined;
-  const outputPath = safeResolveOutput(directory, filename);
-  writeFileSync(outputPath, content, "utf-8");
-  const size = Buffer.byteLength(content, "utf-8");
-  return describeGeneratedFile(outputPath, size);
+  const file = await produceGeneratedFile(directory, filename, async (temporaryPath) => {
+    writeFileSync(temporaryPath, content, { encoding: "utf-8", flag: "wx" });
+  }, { allowEmpty: true });
+  return describeGeneratedFile(file.path, file.size);
 }
 
 async function runWebSearch(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
@@ -117,44 +92,37 @@ async function runNewsSearch(args: Record<string, unknown>, signal?: AbortSignal
 
 // ── 文档技能（docx / pptx / pdf，纯 JS 生成器，不依赖 Python）─────
 
-/** 校验文件名扩展名并解析输出路径 */
-function resolveDocOutput(directory: string | undefined, filename: string, ext: string): string {
-  const rawName = String(filename || "").trim().toLowerCase();
+/** 校验并补齐文档扩展名；目录与发布由统一产物边界处理。 */
+function resolveDocFilename(filename: string, ext: string): string {
+  const rawName = String(filename || "").trim();
   if (!rawName) throw new Error("文件名不能为空");
   const targetExt = ext.startsWith(".") ? ext : `.${ext}`;
-  let name = String(filename || "").trim();
-  if (!name.toLowerCase().endsWith(targetExt)) {
-    name = `${name}${targetExt}`;
-  }
-  return safeResolveOutput(directory, name);
+  return rawName.toLowerCase().endsWith(targetExt)
+    ? rawName
+    : `${rawName}${targetExt}`;
 }
 
 async function runCreateDocx(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-  const output = resolveDocOutput(
-    args.directory ? String(args.directory) : undefined,
-    String(args.filename ?? ""),
-    ".docx"
-  );
+  const filename = resolveDocFilename(String(args.filename ?? ""), ".docx");
   const content = String(args.content ?? "");
   if (!content.trim()) throw new Error("文档内容不能为空");
-  const file = await generateDocument(
-    "create_docx",
-    {
-      output,
-      title: args.title ? String(args.title) : "",
-      content,
-    },
+  const file = await produceGeneratedFile(
+    args.directory ? String(args.directory) : undefined,
+    filename,
+    async (temporaryPath) => {
+      await generateDocument("create_docx", {
+        output: temporaryPath,
+        title: args.title ? String(args.title) : "",
+        content,
+      });
+      signal?.throwIfAborted();
+    }
   );
-  signal?.throwIfAborted();
   return describeGeneratedFile(file.path, file.size);
 }
 
 async function runCreatePptx(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-  const output = resolveDocOutput(
-    args.directory ? String(args.directory) : undefined,
-    String(args.filename ?? ""),
-    ".pptx"
-  );
+  const filename = resolveDocFilename(String(args.filename ?? ""), ".pptx");
   const slides = Array.isArray(args.slides)
     ? args.slides.map((s) => ({
         title: String((s as any)?.title ?? ""),
@@ -164,35 +132,37 @@ async function runCreatePptx(args: Record<string, unknown>, signal?: AbortSignal
       }))
     : [];
   if (slides.length === 0) throw new Error("至少需要一页幻灯片");
-  const file = await generateDocument(
-    "create_pptx",
-    {
-      output,
-      title: args.title ? String(args.title) : "",
-      slides,
-    },
+  const file = await produceGeneratedFile(
+    args.directory ? String(args.directory) : undefined,
+    filename,
+    async (temporaryPath) => {
+      await generateDocument("create_pptx", {
+        output: temporaryPath,
+        title: args.title ? String(args.title) : "",
+        slides,
+      });
+      signal?.throwIfAborted();
+    }
   );
-  signal?.throwIfAborted();
   return describeGeneratedFile(file.path, file.size);
 }
 
 async function runCreatePdf(args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
-  const output = resolveDocOutput(
-    args.directory ? String(args.directory) : undefined,
-    String(args.filename ?? ""),
-    ".pdf"
-  );
+  const filename = resolveDocFilename(String(args.filename ?? ""), ".pdf");
   const content = String(args.content ?? "");
   if (!content.trim()) throw new Error("文档内容不能为空");
-  const file = await generateDocument(
-    "create_pdf",
-    {
-      output,
-      title: args.title ? String(args.title) : "",
-      content,
-    },
+  const file = await produceGeneratedFile(
+    args.directory ? String(args.directory) : undefined,
+    filename,
+    async (temporaryPath) => {
+      await generateDocument("create_pdf", {
+        output: temporaryPath,
+        title: args.title ? String(args.title) : "",
+        content,
+      });
+      signal?.throwIfAborted();
+    }
   );
-  signal?.throwIfAborted();
   return describeGeneratedFile(file.path, file.size);
 }
 
@@ -203,13 +173,13 @@ export const SKILL_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "write_markdown",
       description:
-        "把文本内容写入一个 Markdown 或普通文本文件（如 .md/.txt），保存到本地磁盘。当玩家要求“写一个文件”“保存成 md 文档”“把内容生成文件”时使用。",
+        "把文本内容写入一个 Markdown 或普通文本文件（如 .md/.txt），保存到本地磁盘。当玩家要求“写一个文件”“保存成 md 文档”“把内容生成文件”时使用。单次 content 请控制在 2000 字以内；更长的内容请拆成多个文件或多个步骤写入（不要一次塞整篇长文）。",
       parameters: {
         type: "object",
         properties: {
           filename: { type: "string", description: "文件名，必须带扩展名，例如 hello.md、notes.txt，不要包含路径" },
-          content: { type: "string", description: "要写入文件的完整文本内容" },
-          directory: { type: "string", description: "可选。目标目录（绝对路径），默认保存到项目 data/generated 并可通过下载链接获取" },
+          content: { type: "string", description: "要写入文件的完整文本内容（单次建议不超过 2000 字）" },
+          directory: { type: "string", description: "可选。目标目录必须位于 data/generated 或 GENERATED_FS_ROOTS 白名单内；同名文件自动生成新版本，不覆盖旧文件" },
         },
         required: ["filename", "content"],
       },
@@ -264,14 +234,14 @@ export const SKILL_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "create_docx",
       description:
-        "生成 Word 文档（.docx）。正文默认使用宋体，标题使用加粗标题样式。内容支持 Markdown 风格：以 # 开头的行作为标题，- 开头的行作为项目符号。生成后给出下载链接。当玩家要求“生成 Word 文档”“写一份 docx”“做个文档”时使用。",
+        "生成 Word 文档（.docx）。正文默认使用宋体，标题使用加粗标题样式。内容支持 Markdown 风格：以 # 开头的行作为标题，- 开头的行作为项目符号。生成后给出下载链接。当玩家要求“生成 Word 文档”“写一份 docx”“做个文档”时使用。单次 content 请控制在 2000 字以内（只写要点和结构）；需要更长文档时，拆成多次调用生成多个文件，或先调用 write_markdown 存分节内容再汇总。",
       parameters: {
         type: "object",
         properties: {
           filename: { type: "string", description: "文件名，如 报告.docx、会议纪要.docx，不要包含路径" },
           title: { type: "string", description: "可选。文档大标题" },
-          content: { type: "string", description: "文档正文内容，可用 # 标题、- 列表、普通段落" },
-          directory: { type: "string", description: "可选。目标目录（绝对路径），默认保存到项目 data/generated 并可通过下载链接获取" },
+          content: { type: "string", description: "文档正文内容，可用 # 标题、- 列表、普通段落（单次建议不超过 2000 字）" },
+          directory: { type: "string", description: "可选。目标目录必须位于 data/generated 或 GENERATED_FS_ROOTS 白名单内；同名文件自动生成新版本，不覆盖旧文件" },
         },
         required: ["filename", "content"],
       },
@@ -282,7 +252,7 @@ export const SKILL_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "create_pptx",
       description:
-        "生成 PowerPoint 演示文稿（.pptx）。通过 slides 参数传入多页内容，每页含标题和要点列表，中文字体使用微软雅黑。生成后给出下载链接。当玩家要求“做一个 PPT”“生成演示文稿”“做课件”时使用。",
+        "生成 PowerPoint 演示文稿（.pptx）。通过 slides 参数传入多页内容，每页含标题和要点列表，中文字体使用微软雅黑。生成后给出下载链接。当玩家要求“做一个 PPT”“生成演示文稿”“做课件”时使用。单次 slides 建议不超过 12 页、每页要点不超过 6 条；更多内容请拆成多个文件或多次调用。",
       parameters: {
         type: "object",
         properties: {
@@ -304,7 +274,7 @@ export const SKILL_TOOLS: ChatCompletionTool[] = [
               required: ["title", "points"],
             },
           },
-          directory: { type: "string", description: "可选。目标目录（绝对路径），默认保存到项目 data/generated 并可通过下载链接获取" },
+          directory: { type: "string", description: "可选。目标目录必须位于 data/generated 或 GENERATED_FS_ROOTS 白名单内；同名文件自动生成新版本，不覆盖旧文件" },
         },
         required: ["filename", "slides"],
       },
@@ -315,14 +285,14 @@ export const SKILL_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "create_pdf",
       description:
-        "生成 PDF 文档。内容支持 Markdown 风格的标题与段落，中文使用系统中文字体渲染。生成后给出下载链接。当玩家要求“生成 PDF”“导出成 PDF”“做个 PDF 文档”时使用。",
+        "生成 PDF 文档。内容支持 Markdown 风格的标题与段落，中文使用系统中文字体渲染。生成后给出下载链接。当玩家要求“生成 PDF”“导出成 PDF”“做个 PDF 文档”时使用。单次 content 请控制在 2000 字以内；更长的内容请拆成多个文件。",
       parameters: {
         type: "object",
         properties: {
           filename: { type: "string", description: "文件名，如 说明.pdf，不要包含路径" },
           title: { type: "string", description: "可选。文档大标题" },
-          content: { type: "string", description: "文档正文内容，可用 # 标题、普通段落" },
-          directory: { type: "string", description: "可选。目标目录（绝对路径），默认保存到项目 data/generated 并可通过下载链接获取" },
+          content: { type: "string", description: "文档正文内容，可用 # 标题、普通段落（单次建议不超过 2000 字）" },
+          directory: { type: "string", description: "可选。目标目录必须位于 data/generated 或 GENERATED_FS_ROOTS 白名单内；同名文件自动生成新版本，不覆盖旧文件" },
         },
         required: ["filename", "content"],
       },
@@ -330,7 +300,17 @@ export const SKILL_TOOLS: ChatCompletionTool[] = [
   },
 ];
 
-const EXECUTORS: Record<string, (args: Record<string, unknown>, signal?: AbortSignal) => Promise<string>> = {
+export interface SkillExecutionContext {
+  localFs?: LocalFsRequestBudget;
+}
+
+type SkillExecutor = (
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+  context?: SkillExecutionContext
+) => Promise<string>;
+
+const EXECUTORS: Record<string, SkillExecutor> = {
   write_markdown: runWriteMarkdown,
   web_search: runWebSearch,
   weather: runWeather,
@@ -338,23 +318,51 @@ const EXECUTORS: Record<string, (args: Record<string, unknown>, signal?: AbortSi
   create_docx: runCreateDocx,
   create_pptx: runCreatePptx,
   create_pdf: runCreatePdf,
+  // 本地文件读取（list_dir / read_file / search_files）
+  ...Object.fromEntries(
+    LOCAL_FS_TOOL_NAMES.map((name) => [
+      name,
+      (args, signal, context) => executeLocalFsTool(name, args, signal, context?.localFs),
+    ])
+  ),
 };
 
 /** 执行一个技能调用，返回给模型的文本结果 */
 export async function executeSkill(
   name: string,
   args: Record<string, unknown>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  context?: SkillExecutionContext
 ): Promise<string> {
   const executor = EXECUTORS[name];
   if (!executor) {
     throw new Error(`未知技能: ${name}`);
   }
-  return executor(args, signal);
+
+  // 审计只记参数名和结果规模，不落正文，避免把文档内容或密钥写进日志
+  const startedAt = Date.now();
+  const argKeys = Object.keys(args ?? {});
+  logger.audit("tool", "tool.start", { name, argKeys, argCount: argKeys.length });
+  try {
+    const result = await executor(args, signal, context);
+    logger.audit("tool", "tool.success", {
+      name,
+      durationMs: Date.now() - startedAt,
+      resultChars: typeof result === "string" ? result.length : undefined,
+    });
+    return result;
+  } catch (error) {
+    logger.audit("tool", "tool.failure", {
+      name,
+      durationMs: Date.now() - startedAt,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
 }
 
 /** 构建传给 LLM 的 tools 参数（按需过滤已自动执行的技能） */
 export function buildSkillTools(options?: { exclude?: string[] }): ChatCompletionTool[] {
   const exclude = new Set(options?.exclude ?? []);
-  return SKILL_TOOLS.filter((tool) => !exclude.has(tool.function.name));
+  return [...SKILL_TOOLS, ...buildLocalFsTools()].filter((tool) => !exclude.has(tool.function.name));
 }

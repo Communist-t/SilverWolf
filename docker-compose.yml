@@ -46,6 +46,10 @@ services:
     container_name: silver-wolf-frontend
     restart: unless-stopped
     environment:
+      # 同域代理模式（推荐，服务器部署）：BACKEND_URL 指向后端容器，API/SSE 走 nginx 同域转发
+      # 例：BACKEND_URL=http://backend:3000（前端与 API 同域，如 https://your-domain.com）
+      # 若设置 BACKEND_URL，API_BASE 被忽略；否则回退到 API_BASE 跨域模式
+      BACKEND_URL: ${BACKEND_URL:-}
       API_BASE: ${API_BASE:-http://localhost:3000}
       FRONTEND_BASE: ${FRONTEND_BASE:-}
     ports:

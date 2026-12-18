@@ -5072,6 +5072,7 @@
       .ms-text-btn:disabled:hover { color: var(--muted); background: transparent; }
       .ms-activate-btn {
         display: inline-flex; align-items: center; gap: 6px;
+        flex-shrink: 0;
         border: 0; background: var(--violet); color: #fff;
         font-size: 12px; font-family: inherit; font-weight: 600;
         padding: 5px 12px; border-radius: 999px; cursor: pointer;
@@ -5081,9 +5082,12 @@
       .ms-activate-btn:disabled { opacity: 0.4; cursor: not-allowed; }
       .ms-editing-badge {
         display: inline-flex; align-items: center;
+        flex-shrink: 0;
         font-size: 11px; font-weight: 600; color: var(--violet-strong);
         background: color-mix(in srgb, var(--violet) 12%, transparent);
         padding: 2px 9px; border-radius: 999px; white-space: nowrap;
+        max-width: min(240px, 46vw);
+        overflow: hidden; text-overflow: ellipsis;
       }
       .ms-items { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 6px; }
       .ms-empty { padding: 24px 14px; text-align: center; color: var(--muted); font-size: 12px; }
@@ -5237,13 +5241,17 @@
         gap: 16px;
         padding: 18px 26px 14px;
       }
-      .ms-config-title-row { display: flex; align-items: center; gap: 10px; margin-top: 3px; }
+      .ms-config-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 3px; }
       .ms-config-title-row h3 {
         margin: 0;
+        min-width: 0;
         font-size: 17px;
         font-weight: 650;
         letter-spacing: -0.01em;
         color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .ms-ghost-btn {
         flex: 0 0 auto;
@@ -5694,6 +5702,17 @@ html[data-theme="dark"] .session-item.selected { background: color-mix(in srgb, 
   width: 22px;
   height: 22px;
 }
+
+/* ═══ 普通操作弹窗（重命名会话等）· 头像配图 ═══════════════ */
+#actionDialog .dialog-icon .dialog-avatar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+  object-position: 50% 38%;
+  background: var(--violet-soft);
+}
 #actionDialog.danger-dialog .dialog-copy h2 {
   font-size: 18px;
 }
@@ -5788,6 +5807,48 @@ html[data-theme="dark"] .session-item.selected { background: color-mix(in srgb, 
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 45%, transparent);
 }
 
+/* 模型设置 · 左侧供应商列表项 */
+.ms-provider-item .ms-provider-name { font-size: 13px; letter-spacing: 0; }
+.ms-provider-item .ms-badge-count {
+  flex: none; min-width: 20px; height: 20px; padding: 0 6px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: var(--violet-soft); color: var(--violet-strong);
+}
+.ms-provider-item.selected .ms-badge-count { background: var(--violet); color: #fff; }
+.ms-provider-item.ms-provider-new { border-style: dashed; }
+
+/* 模型设置 · 右侧顶部模型标签（chips） */
+.ms-chip-bar {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  padding: 0 18px 8px;
+}
+.ms-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 12px; border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-bg, #ffffff);
+  color: var(--text-color, #333);
+  font-size: 12px; font-family: inherit; font-weight: 500;
+  cursor: pointer; transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+.ms-chip:hover { border-color: color-mix(in srgb, var(--violet) 45%, transparent); }
+.ms-chip.selected { background: var(--violet); border-color: var(--violet); color: #fff; }
+.ms-chip.is-active:not(.selected) { border-color: color-mix(in srgb, var(--success) 50%, transparent); }
+.ms-chip-name { white-space: nowrap; }
+.ms-chip-badge { font-size: 10px; font-weight: 700; }
+.ms-chip-badge.ok { color: var(--success); }
+.ms-chip-badge.warn { color: #d97757; }
+.ms-chip.selected .ms-chip-badge.ok,
+.ms-chip.selected .ms-chip-badge.warn { color: #fff; }
+.ms-chip-new { border-style: dashed; }
+
+/* 模型设置 · MODEL 区“添加模型” */
+.ms-section-add {
+  margin-top: 4px;
+  padding: 0 2px;
+}
+
 /* 模型图标 · 点击查看大图 */
 .model-icon-preview {
   position: fixed;
@@ -5845,7 +5906,7 @@ html[data-theme="dark"] .session-item.selected { background: color-mix(in srgb, 
 }
 
 /* 右侧配置头部 · 当前模型图标 */
-.ms-config-title-row { display: flex; align-items: center; gap: 10px; }
+.ms-config-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .ms-config-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .ms-config-avatar {
   width: 42px;
@@ -6042,3 +6103,383 @@ html[data-theme="dark"] .session-item.selected { background: color-mix(in srgb, 
 .an-session-row .an-session-title { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .an-session-row .an-session-meta { font-size: 11px; color: var(--muted); flex: none; }
 .an-session-row .an-session-body { font-size: 12.5px; line-height: 1.65; color: var(--text); white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ─── 主动提醒对话框（感知层） ─────────────────────────────── */
+.reminder-dialog { max-width: 520px; }
+.reminder-dialog .auth-form { gap: 10px; }
+.reminder-list { max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 4px 2px; }
+.reminder-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border, #333); border-radius: 10px; background: var(--surface, #1a1a2e); }
+.reminder-item[data-status="fired"] { opacity: 0.55; }
+.reminder-item-body { flex: 1; min-width: 0; }
+.reminder-item-title { font-weight: 600; font-size: 13.5px; color: var(--text, #e8e8f0); }
+.reminder-item-msg { font-size: 12.5px; color: var(--muted, #999); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reminder-item-meta { font-size: 11px; color: var(--muted, #888); margin-top: 2px; }
+.reminder-del-btn { flex: none; padding: 5px 10px; font-size: 12px; border-radius: 8px; border: 1px solid var(--border, #444); background: transparent; color: #e07070; cursor: pointer; }
+.reminder-del-btn:hover { background: rgba(224,112,112,0.12); }
+.reminder-empty { font-size: 13px; color: var(--muted, #999); text-align: center; padding: 14px 0; }
+.reminder-create { display: flex; flex-direction: column; gap: 8px; }
+.reminder-create input[type="text"], .reminder-create textarea { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--border, #333); background: var(--surface, #141428); color: var(--text, #e8e8f0); font-size: 13.5px; }
+.reminder-create textarea { resize: vertical; }
+.reminder-row { display: flex; gap: 8px; }
+.reminder-row input[type="datetime-local"], .reminder-row select { flex: 1; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border, #333); background: var(--surface, #141428); color: var(--text, #e8e8f0); font-size: 13px; }
+.reminder-dialog hr { border: none; border-top: 1px solid var(--border, #333); margin: 6px 0; }
+#voiceToggle[aria-pressed="true"], #voiceToggle.active { color: var(--accent, #9aa7ff); border-color: var(--accent, #9aa7ff); }
+#voiceInputBtn.recording { color: #ff6b6b; border-color: #ff6b6b; animation: voice-pulse 1s ease-in-out infinite; }
+@keyframes voice-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+/* ━━━ 思考动效：等待首个 token 时的状态提示 ━━━ */
+.message.assistant.thinking {
+  border-color: rgba(111, 86, 237, 0.35);
+}
+
+.message.assistant.thinking::before {
+  animation: sw-avatar-pulse 1.8s ease-in-out infinite;
+}
+
+.thinking-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.thinking-indicator[hidden] {
+  display: none;
+}
+
+.thinking-dots {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 12px;
+  flex: none;
+}
+
+.thinking-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--violet-strong, #6f56ed);
+  opacity: 0.55;
+  animation: sw-dot-bounce 1.2s ease-in-out infinite;
+}
+
+.thinking-dot:nth-child(2) { animation-delay: 0.15s; }
+.thinking-dot:nth-child(3) { animation-delay: 0.3s; }
+
+.thinking-text {
+  color: var(--text);
+  opacity: 0.85;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thinking-text.is-swapping {
+  animation: sw-text-in 0.32s ease;
+}
+
+.thinking-elapsed {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(111, 86, 237, 0.12);
+  color: var(--violet-strong, #6f56ed);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 流式光标 */
+.stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--violet-strong, #6f56ed);
+  animation: sw-caret-blink 1s steps(2, start) infinite;
+}
+
+/* 过程条目进入动效 */
+.process-entry {
+  animation: sw-process-in 0.22s ease-out both;
+}
+
+/* 产物卡片：文件生成后给下载入口 */
+.local-file-link {
+  color: #5b4bd6;
+  text-decoration: none;
+  border-bottom: 1px dashed rgba(111, 86, 237, 0.45);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  word-break: break-all;
+}
+
+.local-file-link:hover {
+  color: #3f32a8;
+  text-decoration: underline;
+}
+
+.artifact-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.process-entry.artifact {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 12px;
+  border: 1px solid rgba(111, 86, 237, 0.22);
+  border-radius: 8px;
+  background: rgba(111, 86, 237, 0.06);
+}
+
+.process-entry.artifact .artifact-label {
+  color: #2f2a45;
+  font-weight: 600;
+}
+
+.process-entry.artifact .artifact-path {
+  color: #8a86a0;
+  font-size: 12px;
+  max-width: 520px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.process-entry.artifact a.artifact-path:hover {
+  color: #6f56ed;
+  text-decoration: underline;
+}
+
+.process-entry.artifact .artifact-open,
+.process-entry.artifact .artifact-download {
+  color: #6f56ed;
+  text-decoration: none;
+  font-weight: 600;
+  border-bottom: 1px dashed rgba(111, 86, 237, 0.5);
+}
+
+.process-entry.artifact .artifact-open:hover,
+.process-entry.artifact .artifact-download:hover {
+  color: #5544a0;
+}
+
+@keyframes sw-dot-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+@keyframes sw-avatar-pulse {
+  0%, 100% { box-shadow: 0 3px 10px rgba(85, 68, 160, 0.14), 0 0 0 0 rgba(111, 86, 237, 0.35); }
+  50% { box-shadow: 0 3px 10px rgba(85, 68, 160, 0.18), 0 0 0 6px rgba(111, 86, 237, 0); }
+}
+
+@keyframes sw-text-in {
+  from { opacity: 0.25; transform: translateY(2px); }
+  to { opacity: 0.85; transform: translateY(0); }
+}
+
+@keyframes sw-caret-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+@keyframes sw-process-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ━━━ 长任务进度徽标 ━━━ */
+.task-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin: 2px 0 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(111, 86, 237, 0.1);
+  border: 1px solid rgba(111, 86, 237, 0.25);
+  color: var(--violet-strong, #6f56ed);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-progress[hidden] {
+  display: none;
+}
+
+.task-progress::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: sw-task-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes sw-task-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
+.resume-task-btn {
+  margin-top: 10px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(111, 86, 237, 0.35);
+  background: rgba(111, 86, 237, 0.12);
+  color: var(--violet-strong, #6f56ed);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.resume-task-btn:hover:not(:disabled) {
+  background: rgba(111, 86, 237, 0.2);
+}
+
+.resume-task-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-progress::before {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-dot,
+  .thinking-text.is-swapping,
+  .stream-caret,
+  .message.assistant.thinking::before,
+  .process-entry {
+    animation: none !important;
+  }
+}
+/* ��Ϣ��̬����"���� / ���� / ��ֹͣ"���ֽ��һ�ۿɱ� */
+.message.assistant.error {
+  border-left: 2px solid rgba(255, 96, 96, 0.55);
+}
+
+.message.assistant.stopped {
+  border-left: 2px solid rgba(160, 160, 170, 0.5);
+  opacity: 0.85;
+}
+
+.message.assistant.stopped .message-body::after {
+  content: "����ֹͣ���ɣ�";
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-muted, #8a8a95);
+}
+
+/* ═══ 段落朗读按钮（每条 AI 回复里逐段朗读） ═════════════ */
+.message-content .ai-read-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.45;
+  vertical-align: -4px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.message-content p:hover .ai-read-btn,
+.message-content li:hover .ai-read-btn {
+  opacity: 1;
+}
+
+.message-content .ai-read-btn:hover {
+  opacity: 1;
+  color: var(--violet-strong);
+  background: var(--violet-soft);
+  border-color: transparent;
+}
+
+.message-content .ai-read-btn.speaking {
+  opacity: 1;
+  color: #fff;
+  background: var(--violet-strong);
+  border-color: transparent;
+}
+
+.message-content .ai-read-btn.speaking:hover {
+  color: #fff;
+  background: var(--violet-strong);
+}
+
+
+/* ── VOICE ENGINE（设置弹窗 · 朗读引擎选择） ─────────────── */
+.ms-voice {
+  border-top: 1px solid var(--ms-border, #e5e5e7);
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ms-voice-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.ms-voice-hint { font-size: 11px; color: #9a9aa0; }
+.ms-voice-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.ms-voice-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background: #fff;
+  border: 1px solid #e5e5e7;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ms-voice-item:hover { border-color: #bdbdc4; }
+.ms-voice-item.active { border-color: #111; background: #fafafa; }
+.ms-voice-item.unconfigured { opacity: 0.55; }
+.ms-voice-radio {
+  width: 12px; height: 12px;
+  margin-top: 3px;
+  border: 1.5px solid #c2c2c8;
+  border-radius: 50%;
+  flex: none;
+}
+.ms-voice-item.active .ms-voice-radio { border-color: #111; background: #111; box-shadow: inset 0 0 0 2.5px #fff; }
+.ms-voice-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ms-voice-name { font-size: 13px; font-weight: 600; color: #111; display: flex; align-items: center; gap: 6px; }
+.ms-voice-tag { font-style: normal; font-size: 10px; font-weight: 500; color: #666; border: 1px solid #d9d9de; border-radius: 4px; padding: 0 5px; line-height: 16px; }
+.ms-voice-desc { font-size: 11px; color: #8a8a90; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-voice-unavail { font-size: 12px; color: #9a9aa0; }
+@media (max-width: 720px) { .ms-voice-options { grid-template-columns: 1fr; } }

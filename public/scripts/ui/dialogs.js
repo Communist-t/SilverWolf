@@ -3,8 +3,6 @@
  * 统一管理所有 UI 弹窗交互
  */
 
-import { emit, EventNames } from "../core/events.js";
-
 let actionDialog = null;
 let actionForm = null;
 let actionTitle = null;
@@ -23,6 +21,10 @@ const TRASH_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
 const WARNING_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
+
+// 普通操作（如重命名会话）使用银狼头像作为弹窗配图，替换原先的“?”占位符
+const AVATAR_HTML =
+  '<img class="dialog-avatar" src="/assets/silver-wolf-avatar.png" alt="" decoding="async" />';
 
 /**
  * 打开操作对话框
@@ -61,7 +63,7 @@ export function openActionDialog(opts) {
       if (actionDialog) actionDialog.classList.remove("danger-dialog");
       if (actionIcon) {
         actionIcon.classList.remove("is-danger");
-        actionIcon.textContent = "?";
+        actionIcon.innerHTML = AVATAR_HTML;
       }
       if (actionHint) actionHint.hidden = true;
     }

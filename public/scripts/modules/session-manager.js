@@ -3,10 +3,10 @@
  * 负责会话列表加载、切换、创建、删除、重命名、批量操作、导出
  */
 
-import { apiFetch, apiGet, apiDelete } from "../core/api-client.js";
+import { apiFetch, apiDelete } from "../core/api-client.js";
 import {
   getState, setState, persistSessionId, persistSessions,
-  addSession, updateSession, removeSession, setAllSelected,
+  addSession, updateSession, removeSession,
   clearSelection, toggleSessionSelection,
 } from "../core/store.js";
 import { emit, EventNames } from "../core/events.js";

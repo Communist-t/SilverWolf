@@ -68,7 +68,10 @@ export async function apiFetch(resource, options = {}) {
     }
     const payload = await response.clone().json().catch(() => ({}));
     const message = payload.error || `HTTP ${response.status}`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    error.payload = payload;
+    throw error;
   }
 
   return response;

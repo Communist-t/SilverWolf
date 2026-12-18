@@ -3,7 +3,87 @@
  * 负责 Markdown 渲染、代码块、来源卡片、思考过程等
  */
 
-import { emit, EventNames } from "../core/events.js";
+import { speak, isSpeaking, stopSpeaking } from "../modules/voice.js";
+import { showToast } from "./dialogs.js";
+
+/* ─── 段落朗读按钮 ─────────────────────────────────────── */
+
+const READ_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+const STOP_ICON =
+  '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none" width="14" height="14" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+
+let activeReadBtn = null;
+
+function resetReadBtn(btn) {
+  if (!btn) return;
+  btn.classList.remove("speaking");
+  btn.innerHTML = READ_ICON;
+  btn.title = "朗读这段";
+  btn.setAttribute("aria-label", "朗读这段");
+  btn.setAttribute("aria-pressed", "false");
+  if (activeReadBtn === btn) activeReadBtn = null;
+}
+
+/**
+ * 给一段文字挂上"朗读"按钮：点一次读，播放中再点一次停。
+ * 与总开关（自动朗读）互不影响——手动朗读始终允许。
+ * @param {HTMLElement} host
+ * @param {string} text
+ * @param {string} [ttsId] 该段在预生成批次里的 id，用于命中缓存
+ */
+function attachReadButton(host, text, ttsId) {
+  const content = String(text ?? "").trim();
+  if (!content) return;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ai-read-btn";
+  btn.innerHTML = READ_ICON;
+  btn.title = "朗读这段";
+  btn.setAttribute("aria-label", "朗读这段");
+  btn.setAttribute("aria-pressed", "false");
+  if (ttsId) btn.dataset.ttsId = ttsId;
+
+  btn.addEventListener("click", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (activeReadBtn === btn && isSpeaking()) {
+      stopSpeaking();
+      return;
+    }
+    if (activeReadBtn && activeReadBtn !== btn) resetReadBtn(activeReadBtn);
+
+    activeReadBtn = btn;
+    btn.classList.add("speaking");
+    btn.innerHTML = STOP_ICON;
+    btn.title = "停止朗读";
+    btn.setAttribute("aria-pressed", "true");
+
+    const ok = await speak(content, { force: true, onEnd: () => resetReadBtn(btn) });
+    if (!ok) {
+      resetReadBtn(btn);
+      showToast("朗读失败：语音服务未响应");
+    }
+  });
+
+  host.appendChild(btn);
+}
+
+/** 只允许安全协议，避免模型/工具结果里的 javascript: 或 data: 变成可点击链接 */
+function safeHref(value) {
+  const raw = String(value ?? "").trim();
+  try {
+    const url = new URL(raw, window.location.origin);
+    if (url.protocol === "http:" || url.protocol === "https:" || url.protocol === "mailto:") {
+      return url.href;
+    }
+  } catch {
+    // 解析失败按不安全处理
+  }
+  return "#";
+}
 
 const THINKING_START_PATTERNS = [
   /^<thinking>/i,
@@ -86,7 +166,7 @@ function feStripThinkingContent(text) {
 
 function appendInlineMarkdown(container, source) {
   const normalized = source.replace(/\*\*\s*([^*\n]+?)\s*\*\*/g, "**$1**");
-  const tokenPattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[([^\]\n]+)\]\(([^)\n]+)\)|https?:\/\/[^\s)<\]"'`\u00A0]+|www\.[^\s)<\]"'`\u00A0]+)/g;
+  const tokenPattern = /(\*\*[^*\n]+\*\*|`[^`\n]+`|\[([^\]\n]+)\]\(([^)\n]+)\)|https?:\/\/[^\s)<\]"'`\u00A0。，；：！？]+|www\.[^\s)<\]"'`\u00A0。，；：！？]+|\/files\/[^\s)<\]"'`\u00A0。，；：！？]+)/g;
   let cursor = 0;
   let match;
 
@@ -100,23 +180,88 @@ function appendInlineMarkdown(container, source) {
       strong.textContent = token.slice(2, -2);
       container.appendChild(strong);
     } else if (token.startsWith("`") && token.endsWith("`")) {
-      const code = document.createElement("code");
-      code.textContent = token.slice(1, -1);
-      container.appendChild(code);
+      const inner = token.slice(1, -1);
+      // 本地生成目录里的绝对路径：直接点击就能用本机程序打开
+      const generatedPath = inner.match(
+        /^[A-Za-z]:[\\/][^\n]*[\\/]data[\\/]generated[\\/]([^\\/]+?\.(?:docx|pptx|pdf|md|markdown|txt|csv|xlsx))$/i
+      );
+      if (generatedPath) {
+        const fileLink = document.createElement("a");
+        fileLink.href = safeHref(`/files/${encodeURIComponent(generatedPath[1])}/open`);
+        fileLink.target = "_blank";
+        fileLink.rel = "noopener noreferrer";
+        fileLink.textContent = inner;
+        fileLink.className = "local-file-link";
+        fileLink.title = "点击用本机默认程序打开";
+        container.appendChild(fileLink);
+      } else {
+        const code = document.createElement("code");
+        code.textContent = inner;
+        container.appendChild(code);
+      }
     } else if (token.startsWith("[") && token.includes("](")) {
       const link = document.createElement("a");
       const parts = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      let isDownload = false;
       if (parts) {
-        link.href = parts[2];
+        link.href = safeHref(parts[2]);
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.textContent = parts[1];
+        // 点击 /files/ 下载链接时只显示文件名；打开链接保留“打开本地文件”文案
+        if (parts[2].startsWith("/files/") && !parts[2].endsWith("/open")) {
+          let fileName = parts[2].split("/").pop() || parts[1];
+          try {
+            fileName = decodeURIComponent(fileName);
+          } catch {
+            // 编码异常时保留原文件名
+          }
+          link.textContent = fileName;
+          link.title = "点击下载";
+          isDownload = true;
+        } else {
+          link.textContent = parts[1];
+        }
       }
       container.appendChild(link);
+      // 文件链接后面内联补一个“打开”，不用在正文外另挂卡片
+      if (isDownload && parts) {
+        const openLink = document.createElement("a");
+        openLink.href = safeHref(`${parts[2].replace(/\/$/, "")}/open`);
+        openLink.target = "_blank";
+        openLink.rel = "noopener noreferrer";
+        openLink.textContent = "打开";
+        openLink.title = "点击用本机默认程序打开";
+        container.append(document.createTextNode("（"), openLink, document.createTextNode("）"));
+      }
+    } else if (token.startsWith("/files/")) {
+      // 下载链接只显示文件名，不把 /files/ 和 %E9%93… 编码串摆出来
+      let displayName = token.split("/").pop() || token;
+      try {
+        displayName = decodeURIComponent(displayName);
+      } catch {
+        // 编码异常时退回原串
+      }
+      const downloadLink = document.createElement("a");
+      downloadLink.href = safeHref(token);
+      downloadLink.target = "_blank";
+      downloadLink.rel = "noopener noreferrer";
+      downloadLink.textContent = displayName;
+      downloadLink.title = "点击下载";
+
+      const openLink = document.createElement("a");
+      openLink.href = safeHref(`${token.replace(/\/$/, "")}/open`);
+      openLink.target = "_blank";
+      openLink.rel = "noopener noreferrer";
+      openLink.textContent = "打开";
+      openLink.title = "点击用本机默认程序打开";
+
+      const bracketLeft = document.createTextNode("（");
+      const bracketRight = document.createTextNode("）");
+      container.append(downloadLink, bracketLeft, openLink, bracketRight);
     } else {
       const href = token.startsWith("www.") ? `https://${token}` : token;
       const link = document.createElement("a");
-      link.href = href;
+      link.href = safeHref(href);
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.textContent = token;
@@ -291,10 +436,28 @@ function appendCodeBlock(container, language, source) {
  * 渲染助手 Markdown 消息到容器
  * @param {HTMLElement} container - 目标容器
  * @param {string} source - Markdown 文本
+ * @param {{ collect?: Array<{id: string, text: string}> }} [options]
+ *        collect：把每个可朗读段落登记进去，供渲染完成后批量预生成语音
  * @returns {HTMLElement} - 返回创建的 article 元素
  */
-export function renderAssistantMarkdown(container, source) {
-  const lines = String(source ?? "").replace(/\r\n?/g, "\n").split("\n");
+export function renderAssistantMarkdown(container, source, options = {}) {
+  const collect = Array.isArray(options.collect) ? options.collect : null;
+  let segSeq = 0;
+
+  /** 登记一段可朗读文本，返回它的 id */
+  const registerSegment = (text) => {
+    if (!collect) return undefined;
+    const id = `seg-${segSeq++}`;
+    collect.push({ id, text });
+    return id;
+  };
+
+  // 历史消息里旧格式的末尾“来源：”行也不展示
+  const cleanedSource = String(source ?? "")
+    .replace(/\r\n?/g, "\n")
+    .trimEnd()
+    .replace(/\n+\s*(?:来源|参考来源|信息来源)[：:][^\n]*$/u, "");
+  const lines = cleanedSource.split("\n");
   let index = 0;
 
   while (index < lines.length) {
@@ -350,6 +513,7 @@ export function renderAssistantMarkdown(container, source) {
         if (!itemMatch) break;
         const item = document.createElement("li");
         appendInlineMarkdown(item, itemMatch[1]);
+        attachReadButton(item, itemMatch[1], registerSegment(itemMatch[1]));
         list.appendChild(item);
         index++;
       }
@@ -364,7 +528,9 @@ export function renderAssistantMarkdown(container, source) {
       paragraphLines.push(lines[index].trim());
     }
     const paragraph = document.createElement("p");
-    appendInlineMarkdown(paragraph, paragraphLines.join(" "));
+    const paragraphText = paragraphLines.join(" ");
+    appendInlineMarkdown(paragraph, paragraphText);
+    attachReadButton(paragraph, paragraphText, registerSegment(paragraphText));
     container.appendChild(paragraph);
     index++;
   }

@@ -452,6 +452,85 @@ data: <JSON>
 
 ---
 
+## 感知层 API（语音 / 提醒 / 事件推送）
+
+> 感知层为网页便携版提供语音、主动提醒与实时推送，未来桌面 App 复用同一套接口。
+> 详细设计见 `docunment/02-changelog/感知层升级记录-语音与主动提醒.md`。
+
+### 语音合成（tts）
+
+#### `POST /tts`
+
+文本合成 MP3（微软 Edge 朗读 API，免费，无需 Key）。
+
+**请求体**：
+
+```json
+{ "text": "早上好，玩家。", "voice": "zh-CN-XiaoyiNeural" }
+```
+
+- `text`：必填，最长 800 字。
+- `voice`：可选，`zh-CN-XiaoyiNeural`（默认，晓伊·元气少女）/ `zh-CN-XiaoxiaoNeural`（晓晓）/ `zh-CN-YunxiNeural`（云希）。
+
+**响应**：`200`，`Content-Type: audio/mpeg`，直接为 MP3 字节流；`502` 合成失败。
+
+#### `GET /tts/voices`
+
+返回可用音色列表：`{ "voices": [{ "id", "label", "desc" }] }`。
+
+#### `GET /tts/stats`
+
+返回缓存统计：`{ "cacheSize", "voices" }`（可用于 `/health` 观测）。
+
+### 主动提醒（reminders）
+
+鉴权：`X-User-Token`（未登录默认归属 `local-default`）。
+
+#### `GET /reminders`
+
+列出当前用户提醒（可选 `?status=pending|fired|cancelled`）：
+
+```json
+{ "reminders": [{ "id", "ownerId", "title", "message", "remindAt", "repeat", "status", "createdAt", "updatedAt" }] }
+```
+
+#### `POST /reminders`
+
+创建提醒：
+
+```json
+{ "title": "喝水", "message": "该喝水了，玩家。", "remindAt": "2026-10-13T14:30:00.000Z", "repeat": "none" }
+```
+
+- `repeat`：`none`（默认）/ `daily` / `weekly`。
+- 返回 `201` `{ "reminder": {...} }`；时间格式无效 / 标题内容超限返回 `400`。
+
+#### `GET /reminders/:id` / `DELETE /reminders/:id`
+
+详情 / 取消（软删除，仅 pending 可取消）。不存在或不属于当前用户返回 `404`。
+
+#### `POST /reminders/tts-preview`
+
+提醒文案试听：`{ "text": "..." }` → MP3 字节流（截取前 200 字）。
+
+### 事件推送（events）
+
+#### `GET /events`
+
+SSE 长连接。前端以 `fetch + ReadableStream` 保持连接（需携带 `X-User-Token`）。
+
+**事件**：
+
+| SSE event | data 载荷 | 说明 |
+|---|---|---|
+| `reminder` | `{ type, reminder: { id, ownerId, title, message, remindAt } }` | 提醒到期 |
+| `greeting` | `{ type, content }` | 早晚主动问候（9:00 / 21:00） |
+| `ping` | `{ type, ts }` | 心跳（30s 一次，防中间层断开） |
+
+服务端每 30 秒扫描到期提醒；断线后前端应自动重连（前端已实现退避重试）。
+
+---
+
 ## 页面与静态资源路由
 
 后端同时托管前端静态资源（`root = ./public`）：

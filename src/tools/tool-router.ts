@@ -190,10 +190,6 @@ function currentDateForSearch(): string {
   return currentDateInChina();
 }
 
-function currentChineseDateForSearch(): string {
-  return currentChineseDateInChina();
-}
-
 export function extractWeatherCity(input: string): string {
   const cleaned = input
     .replace(/\boi\b/gi, " ")
@@ -574,6 +570,26 @@ export function decideTools(
     };
   }
 
+  // 追问进度 / 催活（"进行的怎么样了""大概多久能给我一个结果"）不是在提新的
+  // 联网需求；此前"结果"命中触发词会把这句话本身丢给搜索引擎，捞回一堆词典
+  // 释义，答非所问。这类消息一律不联网，交给对话/文件任务处理。
+  // 例外：新闻话题下的"继续/然后呢"是"再多说几条新闻"，仍走联网。
+  const newsContext = context?.topic === "news";
+  const progressFollowUp =
+    /(进行|进展|进度|做到哪|搞得|弄得)(得|的)?(怎么样|如何|到哪)/.test(input) ||
+    /(还要|大概|得|需要)(等)?多久/.test(input) ||
+    /(好了|弄好|读完|扫完|翻完|整理好)(了)?(没|吗|没有)/.test(input) ||
+    (!newsContext && /^(继续|接着来|然后呢|别停|接着)/.test(input));
+  if (progressFollowUp) {
+    return {
+      useWebSearch: false,
+      query: input,
+      queries: [],
+      intent: "general",
+      reason: "progress-follow-up",
+    };
+  }
+
   // 写文件 / 生成文档类请求（如"写一个 word / 生成 PDF / 做一个 PPT"）
   // 交由文档技能处理，不联网搜索（避免"文档"等触发词误触发搜索）
   const fileWriteRequest =
@@ -587,6 +603,24 @@ export function decideTools(
       queries: [],
       intent: "general",
       reason: "file-write-intent",
+    };
+  }
+
+  // 本地文件读取类请求（读取/打开/查看某文件或目录，或消息里出现盘符路径）
+  // 交由本地文件工具处理，不联网搜索（避免"文档/资料"等触发词误触发搜索）
+  const localFileReadRequest =
+    /[A-Za-z]:[\\/][^\s，。；]/.test(input) ||
+    /(读取|读一下|读读|打开|查看|看看|看一下|分析|总结|整理|扫描|遍历|列出|列一下).{0,12}(文件|目录|文件夹|文档|笔记|资料|源码|代码|md|markdown|txt|json|README)/i.test(
+      input
+    ) ||
+    /\.(md|markdown|txt|json|ts|js|py|log|csv)\b/i.test(input);
+  if (localFileReadRequest) {
+    return {
+      useWebSearch: false,
+      query: input,
+      queries: [],
+      intent: "general",
+      reason: "file-read-intent",
     };
   }
 

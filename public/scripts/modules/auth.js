@@ -8,7 +8,7 @@ import {
   getState, setState, persistUserToken, persistUserInfo, clearUserAuth,
 } from "../core/store.js";
 import { emit, EventNames } from "../core/events.js";
-import { showToast, showActionError, openActionDialog } from "../ui/dialogs.js";
+import { showToast } from "../ui/dialogs.js";
 
 const AUTH_TOKEN_KEY = "silver-wolf-auth-token";
 const USER_TOKEN_KEY = "silver-wolf-user-token";

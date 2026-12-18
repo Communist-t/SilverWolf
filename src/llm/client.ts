@@ -468,6 +468,8 @@ export interface ChatWithToolsResponse {
   /** 模型最终文本回复（无工具调用时为完整回复；有工具调用时通常为 null） */
   content: string | null;
   toolCalls: ToolCallRequest[];
+  /** true 表示输出撞到 max_tokens 被截断（工具参数可能不完整） */
+  truncated?: boolean;
 }
 
 export interface ChatWithToolsParams extends ChatParams {
@@ -668,6 +670,12 @@ function parseMiniMaxXmlToolCalls(content: string): ToolCallRequest[] {
   return results;
 }
 
+function resolveToolCallMaxTokens(): number {
+  const raw = Number(process.env.TOOL_CALL_MAX_TOKENS);
+  if (Number.isFinite(raw) && raw > 0) return Math.min(Math.floor(raw), 16_000);
+  return 4096;
+}
+
 /**
  * 带工具调用（function calling）的对话（单次，不含重试）。
  * 返回模型是否请求调用工具（toolCalls 非空）或直接给出文本回复（content）。
@@ -675,6 +683,7 @@ function parseMiniMaxXmlToolCalls(content: string): ToolCallRequest[] {
 async function chatWithToolsOnce(params: ChatWithToolsParams): Promise<ChatWithToolsResponse> {
   const { client, activeModel } = await createClient();
   params.onModelResolved?.(activeModel);
+  const maxTokens = params.maxTokens ?? resolveToolCallMaxTokens();
 
   const extraParams: Record<string, unknown> = {};
   if (activeModel.provider.toLowerCase().includes("qwen")) {
@@ -691,21 +700,33 @@ async function chatWithToolsOnce(params: ChatWithToolsParams): Promise<ChatWithT
       model: activeModel.model,
       messages: params.messages,
       temperature: params.temperature ?? 0.8,
-      max_tokens: params.maxTokens ?? 1024,
+      max_tokens: maxTokens,
       tools: params.tools,
       ...extraParams,
     } as ChatCompletionCreateParamsNonStreaming,
     { signal: params.signal }
   );
 
-  const message = response.choices[0]?.message;
+  const choice = response.choices[0];
+  const message = choice?.message;
+  const truncated = choice?.finish_reason === "length";
   const toolCalls: ToolCallRequest[] = (message?.tool_calls ?? []).map((tc) => ({
     id: tc.id,
     name: tc.function?.name ?? "",
     arguments: tc.function?.arguments ?? "{}",
   }));
+
+  if (truncated) {
+    logger.warn("llm", "tool-call response truncated by max_tokens", {
+      model: activeModel.model,
+      maxTokens,
+      toolCalls: toolCalls.length,
+      contentLength: (message?.content ?? "").length,
+    });
+  }
+
   if (toolCalls.length > 0) {
-    return { content: null, toolCalls };
+    return { content: null, toolCalls, truncated };
   }
 
   const rawContent = message?.content;
@@ -717,6 +738,11 @@ async function chatWithToolsOnce(params: ChatWithToolsParams): Promise<ChatWithT
     }
   }
   if (!rawContent) {
+    if (truncated) {
+      throw new Error(
+        `模型输出被截断（max_tokens=${maxTokens}），且没有拿到工具调用或正文。请把内容拆小后再试。`
+      );
+    }
     logger.warn("llm", "model returned empty content", { model: activeModel.model });
     throw new Error("模型返回为空，请检查 API 配置。");
   }
